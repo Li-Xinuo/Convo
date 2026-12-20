@@ -10,6 +10,7 @@ __pycache__/
 
 # 运行时数据库
 history.db
+media.db
 
 # 应用适配层（私有，不上传）
 app_adapter.py
@@ -17,3 +18,6 @@ app_bot.py
 app_config.py
 actions.py
 run_local.py
+# 适配层测试（依赖私有适配层，不上传）
+tests/test_actions.py
+tests/test_app_bot.py

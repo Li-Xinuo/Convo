@@ -12,9 +12,16 @@ from dataclasses import dataclass, field
 
 @dataclass
 class Image:
-    """一张图片。适配层负责下载并填好 data_uri；md5 用于去重/标识。"""
+    """一张图片。适配层负责下载好。
+
+    - data_uri：给视觉模型看的 base64；
+    - md5：内容哈希，用于去重/缓存 key；
+    - mime / data：原图字节，供缓存重新取回（view_image）用。
+    """
     data_uri: str
     md5: str = ""
+    mime: str = ""
+    data: bytes = b""
 
 
 @dataclass

@@ -15,6 +15,7 @@ import sys
 
 import chat
 import core
+import media
 import memory
 import webui
 from config import CONFIG, resolve_path
@@ -26,6 +27,7 @@ def run(adapter):
     """装配 + 驱动循环。adapter 是任意实现上述四方法的对象。"""
     # 装配：初始化核心依赖的本地存储
     memory.init_db()
+    media.init_db()
 
     # 装配：启动应用连接层
     if not adapter.start():

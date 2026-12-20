@@ -5,7 +5,9 @@
 ## 特性
 
 - **多模态输入**：文本 / 图片（视觉理解）/ 文本文件（md、txt、csv 等内联进提示词）
-- **单 agent 工具调用**：`send_message`（发一条或多条）、`finish`（结束本轮）
+- **图片内容缓存**：以图片字节的 md5 做内容寻址（独立 `media.db`），重复图复用描述、省 token；需要看细节时用 `view_image` 取回原图
+- **联网工具**：`web_search`（搜索）+ `web_fetch`（抓取网页正文）
+- **单 agent 工具调用**：`send_message`、`finish`、`view_image`、`web_search`、`web_fetch`
 - **近期记忆**：SQLite 持久化，按用户隔离，每人保留 20 轮（40 条）窗口
 - **可视化 Web UI**：浏览器查看对话历史（表格 + 用户筛选 + SSE 实时刷新）
 - **YAML 配置**：配置集中管理，缺失/读取失败自动回退默认值
@@ -18,9 +20,10 @@
 ```
 ┌─────────────────────── 核心（公开，平台无关）───────────────────────┐
 │  core.py        从 IncomingMessage 推理出 OutgoingMessage            │
-│  chat.py        拼提示词 + 调 LLM                                    │
+│  chat.py        拼提示词 + 调 LLM + 描述图 + 联网搜索/抓取          │
 │  memory.py      近期记忆（SQLite）                                   │
-│  tools.py       工具定义（send_message / finish）                    │
+│  media.py       图片内容缓存（media.db）                             │
+│  tools.py       工具定义（send_message/finish/view_image/web_*）    │
 │  message_types.py  端口协议（IncomingMessage / OutgoingMessage）      │
 │  config.py      通用配置                                             │
 │  webui.py       对话历史查看器                                       │
@@ -41,7 +44,7 @@
 
 | 类型 | 字段 |
 | --- | --- |
-| `IncomingMessage` | `user_id`、`nickname`、`text`、`images`（`data_uri`+`md5`）、`files`（`name`+`content`） |
+| `IncomingMessage` | `user_id`、`nickname`、`text`、`images`（`data_uri`+`md5`+`mime`+`data`）、`files`（`name`+`content`） |
 | `OutgoingMessage` | `texts`（要发送的文本列表，目前仅文本模态） |
 
 ## 快速开始
@@ -100,8 +103,9 @@ main.run(MyAdapter())
 Convo/
 ├── main.py            # 通用驱动：run(adapter)（不含具体平台）
 ├── core.py            # Agent 主体：IncomingMessage → OutgoingMessage
-├── chat.py            # LLM 层：提示词 + 调用
+├── chat.py            # LLM 层：提示词 + 调用 + 描述图 + 联网
 ├── memory.py          # 近期记忆（SQLite）
+├── media.py           # 图片内容缓存（SQLite）
 ├── tools.py           # 工具调用层
 ├── message_types.py   # 端口协议（输入/输出类型）
 ├── config.py          # 通用配置
