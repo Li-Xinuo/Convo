@@ -1,0 +1,19 @@
+# 密钥
+.env
+
+# 本地配置（复制 config.example.yaml 生成，不提交）
+config.yaml
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 运行时数据库
+history.db
+
+# 应用适配层（私有，不上传）
+app_adapter.py
+app_bot.py
+app_config.py
+actions.py
+run_local.py

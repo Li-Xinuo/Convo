@@ -1,0 +1,29 @@
+# ===================== 配置模板 =====================
+# 使用方法：复制本文件为 config.yaml，然后按需修改。
+# config.yaml 已被 .gitignore 忽略，不会提交到 Git。
+
+# ===================== 机器人 =====================
+# 白名单：只回复这些用户 ID（列表）；留空 = 回复所有人
+whitelist: []
+
+# 近期历史条数（20 轮 = 40 条消息）
+history_limit: 40
+
+# 是否打印拼接后的提示词（调试用；正式可改为 false）
+show_prompt: true
+
+# ===================== 人设 =====================
+# 人设文档路径（相对项目目录；也可填绝对路径）
+persona_path: persona.md
+
+# ===================== LLM =====================
+api_url: https://api.deepseek.com/chat/completions
+# deepseek-flash 支持文本 + 图片输入；deepseek-v4-pro 仅文本
+model: deepseek-flash
+temperature: 0.7
+max_tokens: 2048
+# 工具调用最大轮数（防止模型反复调工具死循环）
+max_tool_rounds: 10
+
+# 可视化 Web UI 端口（浏览器打开 http://127.0.0.1:8765）
+viewer_port: 8765

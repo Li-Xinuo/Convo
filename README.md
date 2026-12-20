@@ -1,0 +1,119 @@
+# deepseek-agent
+
+一个**通用、多模态、基于 DeepSeek 的聊天 Agent 框架**。核心（大脑）与「应用连接层（adapter）」彻底分离：核心不依赖任何具体聊天平台，只通过一组极小的消息协议与适配层对接——**换平台只换适配层，核心一行不改**。
+
+## 特性
+
+- **多模态输入**：文本 / 图片（视觉理解）/ 文本文件（md、txt、csv 等内联进提示词）
+- **单 agent 工具调用**：`send_message`（发一条或多条）、`finish`（结束本轮）
+- **近期记忆**：SQLite 持久化，按用户隔离，每人保留 20 轮（40 条）窗口
+- **可视化 Web UI**：浏览器查看对话历史（表格 + 用户筛选 + SSE 实时刷新）
+- **YAML 配置**：配置集中管理，缺失/读取失败自动回退默认值
+- **平台无关**：核心只认「消息进出」协议，不依赖任何具体平台
+
+## 架构总览
+
+核心与适配层通过「端口（Port）」解耦：
+
+```
+┌─────────────────────── 核心（公开，平台无关）───────────────────────┐
+│  core.py        从 IncomingMessage 推理出 OutgoingMessage            │
+│  chat.py        拼提示词 + 调 LLM                                    │
+│  memory.py      近期记忆（SQLite）                                   │
+│  tools.py       工具定义（send_message / finish）                    │
+│  message_types.py  端口协议（IncomingMessage / OutgoingMessage）      │
+│  config.py      通用配置                                             │
+│  webui.py       对话历史查看器                                       │
+└──────────────────────────────────────────────────────────────────────┘
+          ▲ 输入 IncomingMessage        │ 输出 OutgoingMessage
+          │                             ▼
+┌─────────────────────── 适配层（应用连接，按平台实现）─────────────────┐
+│  adapter 只需实现四个方法：start / receive / send_texts / stop        │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+- 适配层把「某平台的一条消息」归一化成 `IncomingMessage`，并把 `OutgoingMessage.texts` 真正发出去；
+- 核心完全不认识平台：图片以 `data_uri` 传入、文件以已读好的文本 `content` 传入。
+
+## 输入 / 输出协议
+
+定义在 `message_types.py`：
+
+| 类型 | 字段 |
+| --- | --- |
+| `IncomingMessage` | `user_id`、`nickname`、`text`、`images`（`data_uri`+`md5`）、`files`（`name`+`content`） |
+| `OutgoingMessage` | `texts`（要发送的文本列表，目前仅文本模态） |
+
+## 快速开始
+
+### 前置条件
+
+- Python 3.12+
+- 一个 LLM API Key（默认 DeepSeek，`chat.py` 用 OpenAI 兼容格式，改配置即可换）
+
+### 安装依赖
+
+```powershell
+pip install -r requirements.txt
+```
+
+### 配置
+
+1. 复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`；
+2. 复制 `config.example.yaml` 为 `config.yaml`，按需修改（`model` / `temperature` / `persona_path` 等）；
+3. 在 `persona.md` 里写人设。
+
+### 用法一：直接调用核心（无需适配层）
+
+```python
+from message_types import IncomingMessage
+import core
+
+out = core.run_agent(
+    IncomingMessage(user_id="u1", nickname="小明", text="在吗"),
+    persona="你是一个友好的助手。",
+    api_key="sk-你的key",
+)
+print(out.texts)   # → 例如 ["在的"]
+```
+
+### 用法二：接入你的平台（实现一个 adapter）
+
+适配层只需实现四个方法，然后交给通用驱动 `main.run(adapter)`：
+
+```python
+class MyAdapter:
+    def start(self) -> bool: ...          # 建立连接，成功返回 True
+    def receive(self) -> IncomingMessage: # 阻塞取一条消息
+    def send_texts(self, user_id, texts): # 发送文本
+    def stop(self): ...                   # 关闭连接
+
+import main
+main.run(MyAdapter())
+```
+
+驱动循环由 `main.run` 完成：`receive()` → `core.run_agent()` → `send_texts()`。
+
+## 项目结构
+
+```text
+deepseek-agent/
+├── main.py            # 通用驱动：run(adapter)（不含具体平台）
+├── core.py            # Agent 主体：IncomingMessage → OutgoingMessage
+├── chat.py            # LLM 层：提示词 + 调用
+├── memory.py          # 近期记忆（SQLite）
+├── tools.py           # 工具调用层
+├── message_types.py   # 端口协议（输入/输出类型）
+├── config.py          # 通用配置
+├── config.example.yaml# 配置模板
+├── webui.py           # 对话历史查看器
+├── persona.md         # 人设文档
+├── docs/              # 架构文档
+└── .env.example       # API Key 模板
+```
+
+> 适配层不在此仓库——按平台自行实现上述四方法即可接入。
+
+## 许可证
+
+[MIT License](LICENSE)
