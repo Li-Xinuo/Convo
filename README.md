@@ -1,4 +1,4 @@
-# deepseek-agent
+# Convo
 
 一个**通用、多模态、基于 DeepSeek 的聊天 Agent 框架**。核心（大脑）与「应用连接层（adapter）」彻底分离：核心不依赖任何具体聊天平台，只通过一组极小的消息协议与适配层对接——**换平台只换适配层，核心一行不改**。
 
@@ -97,7 +97,7 @@ main.run(MyAdapter())
 ## 项目结构
 
 ```text
-deepseek-agent/
+Convo/
 ├── main.py            # 通用驱动：run(adapter)（不含具体平台）
 ├── core.py            # Agent 主体：IncomingMessage → OutgoingMessage
 ├── chat.py            # LLM 层：提示词 + 调用
