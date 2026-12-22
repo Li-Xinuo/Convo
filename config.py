@@ -38,6 +38,8 @@ DEFAULTS = {
     "embedding_base_url": "https://api.siliconflow.cn/v1/embeddings",
     "embedding_model": "BAAI/bge-m3",
     "embedding_dim": 1024,
+    # 档案层（原文库 / 事件目录）：近期记忆 messages 所在库；与长记忆库分库
+    "archive_dsn": "",               # 例：postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5433/archive
 }
 
 

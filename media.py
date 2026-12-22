@@ -6,7 +6,7 @@
   media        — 一行一张图：md5 / 原图字节 / 描述 / 使用统计
   media_usage  — 每个用户对某张图的使用计数
 
-该库独立于 history.db：20 轮历史的裁剪不会影响这里。
+该库独立于近期记忆库；时间字段存绝对时间（UTC，ISO8601 带 Z）。
 """
 
 import base64
@@ -29,7 +29,7 @@ def init_db():
             mime         TEXT,
             data         BLOB,
             description  TEXT,
-            created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
             last_used_at TEXT,
             use_count    INTEGER NOT NULL DEFAULT 0
         )
@@ -41,8 +41,8 @@ def init_db():
             md5           TEXT NOT NULL,
             user_id       TEXT NOT NULL,
             use_count     INTEGER NOT NULL DEFAULT 0,
-            first_used_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-            last_used_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            first_used_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+            last_used_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
             PRIMARY KEY (md5, user_id)
         )
         """
@@ -88,12 +88,12 @@ def record_usage(md5, user_id):
         VALUES (?, ?, 1)
         ON CONFLICT(md5, user_id) DO UPDATE SET
             use_count = media_usage.use_count + 1,
-            last_used_at = datetime('now','localtime')
+            last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
         """,
         (str(md5), str(user_id)),
     )
     conn.execute(
-        "UPDATE media SET use_count = use_count + 1, last_used_at = datetime('now','localtime') WHERE md5 = ?",
+        "UPDATE media SET use_count = use_count + 1, last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE md5 = ?",
         (str(md5),),
     )
     conn.commit()

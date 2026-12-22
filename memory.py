@@ -1,25 +1,28 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""记忆模块：用 SQLite 持久化对话历史，按 user_id 分人。
+"""记忆模块：用 PostgreSQL（archive 库）持久化对话历史，按 session_id 分会话。
 
-对外只暴露四个函数，其它模块（main.py）通过它们读写历史：
-  - init_db()                            建库建表（幂等，可重复调用）
-  - load_history(user_id, limit=40)      读某用户最近 limit 条历史
-  - save_message(user_id, role, content) 存一条消息
-  - trim_history(user_id, keep=40)       只保留最近 keep 条，删除更早的
+表结构（v3.0 分层记忆 · 档案层 L0）：
+  id          全局自增
+  session_id  会话容器 / scope（授权主体，当前即会话 ID）
+  session_seq 该会话内第几条（1,2,3…，不重置；每 40 条切一块做 summary）
+  speaker_id  谁说的（用户=session_id；机器人='assistant'）
+  listener_id 对谁说（定向消息预留，当前为 NULL）
+  content     内容（图片/文件在此已转成 [图片 id:…] / [文件:…] 文本，原数据在 media.db）
+  created_at  绝对时间（timestamptz，内部按 UTC 存）
+  batch_id    40 条一批的批号（先 NULL）
 
-数据库就是一个 history.db 文件，Python 自带 sqlite3，零依赖。
+时间统一由 clock 模块负责：数据库只存绝对时间，展示/进提示词时用 clock.fmt_local 转本地。
 """
 
-import os
-import sqlite3
+import psycopg
 
-# 数据库文件与本模块同目录
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "history.db")
+import clock
+from config import CONFIG
 
 
 def _connect():
-    return sqlite3.connect(DB_PATH)
+    return psycopg.connect(CONFIG["archive_dsn"])
 
 
 data_version = 0  # 数据版本号：每次写库 +1，供 Web UI 的 SSE 判断「有新数据」
@@ -30,99 +33,114 @@ def _bump_version():
     data_version += 1
 
 
+def _role_of(speaker_id):
+    """由 speaker_id 反推 role：机器人说的是 assistant，其余是 user。"""
+    return "assistant" if str(speaker_id) == "assistant" else "user"
+
+
 def init_db():
-    """建表（如果还没有）。"""
-    conn = _connect()
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS messages (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id    TEXT    NOT NULL,   -- 用户 ID
-            role       TEXT    NOT NULL,   -- 'user' 或 'assistant'
-            content    TEXT    NOT NULL,
-            created_at TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+    """建表（幂等）。"""
+    with _connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS messages (
+                id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                session_id  TEXT NOT NULL,
+                session_seq INT  NOT NULL,
+                speaker_id  TEXT NOT NULL,
+                listener_id TEXT,
+                content     TEXT NOT NULL,
+                created_at  timestamptz NOT NULL DEFAULT now(),
+                batch_id    TEXT
+            )
+            """
         )
-        """
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id, id)"
-    )
-    conn.commit()
-    conn.close()
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, session_seq)")
 
 
-def load_history(user_id, limit=40):
-    """读某用户最近 limit 条历史，返回 [{role, content, time}]，按时间正序。"""
-    conn = _connect()
-    rows = conn.execute(
-        "SELECT role, content, created_at FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT ?",
-        (str(user_id), int(limit)),
-    ).fetchall()
-    conn.close()
-    rows.reverse()  # 最近的在后面，反转成时间正序
-    return [{"role": r, "content": c, "time": t} for r, c, t in rows]
+def save_message(session_id, speaker_id, content, listener_id=None):
+    """存一条消息。
 
-
-def save_message(user_id, role, content):
-    """存一条消息（role 为 'user' 或 'assistant'）。"""
-    conn = _connect()
-    conn.execute(
-        "INSERT INTO messages (user_id, role, content) VALUES (?, ?, ?)",
-        (str(user_id), role, content),
-    )
-    conn.commit()
+    session_id : 会话容器 / scope（授权主体）
+    speaker_id : 谁说的（用户 = session_id；机器人 = 'assistant'）
+    content    : 内容
+    listener_id: 对谁说（私聊传 None）
+    session_seq 内部自动 +1。
+    """
+    session_id = str(session_id)
+    speaker_id = str(speaker_id)
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(session_seq), 0) FROM messages WHERE session_id = %s",
+            (session_id,),
+        ).fetchone()
+        seq = int(row[0]) + 1
+        conn.execute(
+            "INSERT INTO messages (session_id, session_seq, speaker_id, listener_id, content) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (session_id, seq, speaker_id, listener_id, content),
+        )
     _bump_version()
-    conn.close()
 
 
-def trim_history(user_id, keep=40):
-    """只保留某用户最近 keep 条，删除更早的（20 轮窗口 = 40 条）。"""
-    conn = _connect()
-    conn.execute(
-        "DELETE FROM messages WHERE user_id = ? AND id NOT IN ("
-        "SELECT id FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT ?)",
-        (str(user_id), str(user_id), int(keep)),
-    )
-    conn.commit()
-    _bump_version()
-    conn.close()
-
-
-def list_users():
-    """列出所有用户及其消息条数，返回 [(user_id, count)]。"""
-    conn = _connect()
-    rows = conn.execute(
-        "SELECT user_id, COUNT(*) FROM messages GROUP BY user_id ORDER BY user_id"
-    ).fetchall()
-    conn.close()
-    return [(u, c) for u, c in rows]
-
-
-def dump_history(user_id):
-    """返回某用户全部历史（含 role/content/time），按时间正序。"""
-    conn = _connect()
-    rows = conn.execute(
-        "SELECT role, content, created_at FROM messages WHERE user_id = ? ORDER BY id",
-        (str(user_id),),
-    ).fetchall()
-    conn.close()
-    return [{"role": r, "content": c, "time": t} for r, c, t in rows]
-
-
-def query_messages(user_id=None):
-    """查询消息（完整行）。不传 user_id 返回全部；传了只返回该用户的。按 id 升序。"""
-    conn = _connect()
-    if user_id:
+def load_history(session_id, limit=40):
+    """读某会话最近 limit 条，返回 [{role, content, time}]（listener_id 非空才带），时间正序。"""
+    session_id = str(session_id)
+    with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, user_id, role, content, created_at FROM messages WHERE user_id = ? ORDER BY id",
-            (str(user_id),),
+            "SELECT speaker_id, content, listener_id, created_at "
+            "FROM messages WHERE session_id = %s ORDER BY id DESC LIMIT %s",
+            (session_id, int(limit)),
         ).fetchall()
-    else:
+    rows = list(rows)
+    rows.reverse()
+    out = []
+    for r in rows:
+        item = {"role": _role_of(r[0]), "content": r[1], "time": clock.fmt_local(r[3])}
+        if r[2] is not None:
+            item["listener_id"] = r[2]
+        out.append(item)
+    return out
+
+
+def list_sessions():
+    """列出所有会话及其消息条数，返回 [(session_id, count)]。"""
+    with _connect() as conn:
         rows = conn.execute(
-            "SELECT id, user_id, role, content, created_at FROM messages ORDER BY id"
+            "SELECT session_id, COUNT(*) FROM messages GROUP BY session_id ORDER BY session_id"
         ).fetchall()
-    conn.close()
-    return [
-        {"id": r[0], "user_id": r[1], "role": r[2], "content": r[3], "created_at": r[4]}
-        for r in rows
-    ]
+    return [(r[0], r[1]) for r in rows]
+
+
+def dump_history(session_id):
+    """返回某会话全部历史（role/content/time），时间正序。"""
+    session_id = str(session_id)
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT speaker_id, content, created_at FROM messages WHERE session_id = %s ORDER BY id",
+            (session_id,),
+        ).fetchall()
+    return [{"role": _role_of(r[0]), "content": r[1], "time": clock.fmt_local(r[2])} for r in rows]
+
+
+def query_messages(session_id=None):
+    """查询消息（完整行）。不传 session_id 返回全部；传了只返回该会话。按 id 升序。"""
+    cols = ("id, session_id, session_seq, speaker_id, listener_id, content, batch_id, created_at")
+    with _connect() as conn:
+        if session_id:
+            rows = conn.execute(
+                f"SELECT {cols} FROM messages WHERE session_id = %s ORDER BY id",
+                (str(session_id),),
+            ).fetchall()
+        else:
+            rows = conn.execute(f"SELECT {cols} FROM messages ORDER BY id").fetchall()
+    out = []
+    for r in rows:
+        out.append({
+            "id": r[0], "session_id": r[1], "session_seq": r[2],
+            "role": _role_of(r[3]),
+            "speaker_id": r[3], "listener_id": r[4],
+            "content": r[5], "batch_id": r[6], "created_at": str(r[7]),  # 原始绝对时间（UTC），webui 显示数据库原样
+        })
+    return out

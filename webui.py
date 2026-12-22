@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""可视化 Web UI：在浏览器里查看 SQLite 对话历史（表格 + 用户筛选）。
+"""可视化 Web UI：在浏览器里查看 PostgreSQL 对话历史（表格 + 用户筛选）。
 
 启动后浏览器打开 http://127.0.0.1:<viewer_port>。
 """
@@ -33,22 +33,24 @@ HTML = """<!DOCTYPE html>
   th, td { border: 1px solid #ddd; padding: 6px 10px; text-align: left; vertical-align: top; }
   th { background: #f5f5f5; position: sticky; top: 0; }
   td.content { white-space: pre-wrap; word-break: break-word; max-width: 560px; }
-  td.id, td.user_id, td.role, td.time { white-space: nowrap; }
-  .role-user { color: #1a73e8; font-weight: 600; }
-  .role-assistant { color: #e8710a; font-weight: 600; }
+  td.id, td.session_id, td.seq, td.speaker, td.listener, td.time, td.batch { white-space: nowrap; }
   #summary { color: #666; font-size: 13px; }
 </style>
 </head>
 <body>
 <h2>聊天记录查看器</h2>
 <div class="toolbar">
-  <label>用户：<select id="userSelect"><option value="">全部</option></select></label>
+  <label>会话：<select id="userSelect"><option value="">全部</option></select></label>
   <button onclick="refresh()">刷新</button>
   <span id="summary"></span>
 </div>
 <table>
   <thead>
-    <tr><th>id</th><th>user_id</th><th>role</th><th>content</th><th>created_at</th></tr>
+    <tr>
+      <th>id</th><th>session_id</th><th>session_seq</th>
+      <th>speaker_id</th><th>listener_id</th>
+      <th>content</th><th>created_at</th><th>batch_id</th>
+    </tr>
   </thead>
   <tbody id="tbody"></tbody>
 </table>
@@ -61,8 +63,8 @@ async function loadUsers() {
   sel.innerHTML = '<option value="">全部</option>';
   for (const u of users) {
     const opt = document.createElement('option');
-    opt.value = u.user_id;
-    opt.textContent = u.user_id + '（' + u.count + ' 条）';
+    opt.value = u.session_id;
+    opt.textContent = u.session_id + '（' + u.count + ' 条）';
     sel.appendChild(opt);
   }
   sel.value = prev;
@@ -72,7 +74,7 @@ function esc(s) {
 }
 async function refresh() {
   const uid = document.getElementById('userSelect').value;
-  const url = uid ? '/api/messages?user_id=' + encodeURIComponent(uid) : '/api/messages';
+  const url = uid ? '/api/messages?session_id=' + encodeURIComponent(uid) : '/api/messages';
   const resp = await fetch(url);
   const data = await resp.json();
   const tbody = document.getElementById('tbody');
@@ -80,10 +82,13 @@ async function refresh() {
   for (const m of data.messages) {
     const tr = document.createElement('tr');
     tr.innerHTML = '<td class="id">' + m.id + '</td>'
-      + '<td class="user_id">' + esc(m.user_id) + '</td>'
-      + '<td class="role role-' + m.role + '">' + m.role + '</td>'
+      + '<td class="session_id">' + esc(m.session_id) + '</td>'
+      + '<td class="seq">' + m.session_seq + '</td>'
+      + '<td class="speaker">' + esc(m.speaker_id) + '</td>'
+      + '<td class="listener">' + esc(m.listener_id || '') + '</td>'
       + '<td class="content">' + esc(m.content) + '</td>'
-      + '<td class="time">' + esc(m.created_at) + '</td>';
+      + '<td class="time">' + esc(m.created_at) + '</td>'
+      + '<td class="batch">' + esc(m.batch_id || '') + '</td>';
     tbody.appendChild(tr);
   }
   document.getElementById('summary').textContent = '共 ' + data.messages.length + ' 条 · 更新于 ' + new Date().toLocaleTimeString();
@@ -114,11 +119,11 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/":
             self._send(200, HTML, "text/html; charset=utf-8")
         elif parsed.path == "/api/users":
-            users = [{"user_id": u, "count": c} for u, c in memory.list_users()]
+            users = [{"session_id": u, "count": c} for u, c in memory.list_sessions()]
             self._send(200, json.dumps(users, ensure_ascii=False), "application/json; charset=utf-8")
         elif parsed.path == "/api/messages":
             qs = parse_qs(parsed.query)
-            uid = qs.get("user_id", [""])[0] or None
+            uid = qs.get("session_id", [""])[0] or None
             rows = memory.query_messages(uid)
             self._send(200, json.dumps({"messages": rows}, ensure_ascii=False), "application/json; charset=utf-8")
         elif parsed.path == "/api/events":

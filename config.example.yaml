@@ -35,3 +35,5 @@ postgres_dsn: ""
 embedding_base_url: https://api.siliconflow.cn/v1/embeddings
 embedding_model: BAAI/bge-m3
 embedding_dim: 1024
+# 档案层（近期记忆原文）所在库；与长记忆库分库。不填 = 近期记忆不可用
+archive_dsn: ""

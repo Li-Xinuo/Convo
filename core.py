@@ -9,10 +9,11 @@
 """
 
 import json
+import re
 import sys
-from datetime import datetime
 
 import chat
+import clock
 import longmem
 import media
 import memory
@@ -42,6 +43,74 @@ def _redact_content(content):
         else:
             parts.append(b.get("text", ""))
     return "\n".join(parts)
+
+
+def _truncate_text(text, limit=200):
+    """超长文本截断为预览（仅影响打印，不影响实际发给模型的内容）。"""
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"...（已截断，全文共 {len(text)} 字）"
+
+
+_INVOKE_RE = re.compile(r'<invoke\s+name=["\']([^"\']+)["\'][^>]*>(.*?)</invoke>', re.DOTALL)
+_PARAM_RE = re.compile(r'<parameter\s+name=["\']([^"\']+)["\'][^>]*>(.*?)</parameter>', re.DOTALL)
+
+
+def _parse_inline_tool(content):
+    """模型偶尔把工具调用写进 content（Anthropic <invoke> 或裸 JSON 数组），而非 tool_calls。
+
+    这里兜底解析，返回 (name, args) 或 None。
+    """
+    if not content:
+        return None
+    m = _INVOKE_RE.search(content)
+    if m:
+        name = m.group(1)
+        args = {}
+        for pm in _PARAM_RE.finditer(m.group(2)):
+            v = pm.group(2).strip()
+            try:
+                args[pm.group(1)] = json.loads(v)
+            except Exception:
+                args[pm.group(1)] = v
+        return name, args
+    stripped = content.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        try:
+            val = json.loads(stripped)
+            if isinstance(val, list):
+                if len(val) == 1 and isinstance(val[0], list):
+                    val = val[0]
+                if all(isinstance(x, str) for x in val):
+                    return "send_message", {"messages": val}
+        except Exception:
+            pass
+    return None
+
+
+def _apply_tool(messages, name, args, user_id, sent_parts, tool_call_id):
+    """执行一个工具调用，把结果回填进 messages；send_message 的文本并入 sent_parts。"""
+    tool_result = tools.execute_tool(name, args, user_id)
+    image_uri = None
+    if isinstance(tool_result, dict):
+        image_uri = tool_result.pop("image_data_uri", None)
+    if name == "send_message":
+        sent_parts.extend(tool_result.get("texts", []))
+    print(f"[工具] {name}: {json.dumps(tool_result, ensure_ascii=False)[:120]}")
+    messages.append({
+        "role": "tool",
+        "tool_call_id": tool_call_id,
+        "content": json.dumps(tool_result, ensure_ascii=False),
+    })
+    if image_uri:
+        messages.append({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": f"（view_image 返回的原图 md5={args.get('md5', '')}）"},
+                {"type": "image_url", "image_url": {"url": image_uri}},
+            ],
+        })
 
 
 def run_agent(in_msg, persona, api_key):
@@ -113,7 +182,7 @@ def run_agent(in_msg, persona, api_key):
         joined = " ".join(image_labels)
         current_text = (current_text + " " + joined) if current_text else joined
 
-    current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    current_time = clock.now_local_str()
     history = memory.load_history(user_id, HISTORY_LIMIT)
 
     # 长记忆：检索本用户当前有效的事实，作为背景注入提示词（失败只降级，不中断）
@@ -134,7 +203,10 @@ def run_agent(in_msg, persona, api_key):
 
     if SHOW_PROMPT:
         for m in messages:
-            print(f"\n[{m['role']}]\n{_redact_content(m['content'])}")
+            content = _redact_content(m["content"])
+            if m["role"] == "system":
+                content = _truncate_text(content)  # 人设太长，终端只显示开头预览
+            print(f"\n[{m['role']}]\n{content}")
 
     # 工具调用循环
     print("生成回复中...")
@@ -171,39 +243,25 @@ def run_agent(in_msg, persona, api_key):
                     args = json.loads(tc["function"].get("arguments") or "{}")
                 except Exception:
                     args = {}
-                tool_result = tools.execute_tool(name, args, user_id)
-                image_uri = None
-                if isinstance(tool_result, dict):
-                    image_uri = tool_result.pop("image_data_uri", None)
-                if name == "send_message":
-                    sent_parts.extend(tool_result.get("texts", []))
-                print(f"[工具] {name}: {json.dumps(tool_result, ensure_ascii=False)[:120]}")
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.get("id", ""),
-                    "content": json.dumps(tool_result, ensure_ascii=False),
-                })
-                if image_uri:
-                    # view_image 取回的原图：作为 user 图片消息附上，让模型真正看到
-                    messages.append({
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": f"（view_image 返回的原图 md5={args.get('md5', '')}）"},
-                            {"type": "image_url", "image_url": {"url": image_uri}},
-                        ],
-                    })
+                _apply_tool(messages, name, args, user_id, sent_parts, tc.get("id", ""))
             continue
-        else:
-            reply_text = msg.get("content") or ""
-            break
+
+        inline = _parse_inline_tool(msg.get("content"))
+        if inline:
+            name, args = inline
+            messages.append({"role": "assistant", "content": msg.get("content")})
+            _apply_tool(messages, name, args, user_id, sent_parts, "inline")
+            continue
+
+        reply_text = msg.get("content") or ""
+        break
 
     final_reply = "\n".join(str(x) for x in sent_parts) if sent_parts else reply_text
     print(f"[回复] {final_reply}")
 
-    # 存历史（本轮 + 裁剪到窗口）
-    memory.save_message(user_id, "user", display_text)
+    # 存历史（原文全量保留；session_seq 由 memory 内部维护）
+    memory.save_message(user_id, user_id, display_text)
     memory.save_message(user_id, "assistant", final_reply)
-    memory.trim_history(user_id, HISTORY_LIMIT)
 
     # 输出：优先 send_message 的文本；否则纯文本兜底
     if sent_parts:

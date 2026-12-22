@@ -38,7 +38,7 @@ def run(adapter):
         print(f"[长记忆] 初始化失败，本次运行禁用长记忆：{e}", file=sys.stderr)
         core.LONGMEM_ENABLED = False
 
-    # 装配：通用可视化查看器（读 history.db，与平台无关）。
+    # 装配：通用可视化查看器（读近期记忆库，与平台无关）。
     # 先启动它：其浏览器页面先打开，让适配层的页面后开、位于最上层，方便改设置。
     try:
         webui.start()

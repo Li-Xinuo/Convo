@@ -8,14 +8,11 @@ config.yaml
 __pycache__/
 *.pyc
 
-# 运行时数据库
-history.db
-media.db
+# 运行时数据库（任意 .db 都不提交）
+*.db
 
 # 应用适配层（私有，不上传）
-app_adapter.py
-app_bot.py
-app_config.py
+app_*.py
 actions.py
 run_local.py
 # 适配层测试（依赖私有适配层，不上传）

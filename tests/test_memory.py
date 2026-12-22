@@ -1,81 +1,131 @@
-"""memory.py 的测试：用临时数据库，验证存/读/裁剪/隔离。"""
+"""memory.py 的测试：mock 掉 PostgreSQL 连接，验证存/读/序号/角色/完整保留。"""
 
-import os
-import tempfile
 import unittest
+from unittest import mock
+from datetime import datetime, timezone
 
 import memory
 
 
-class TestMemory(unittest.TestCase):
-    def setUp(self):
-        self.old_db = memory.DB_PATH
-        self.tmp = tempfile.TemporaryDirectory()
-        memory.DB_PATH = os.path.join(self.tmp.name, "history.db")
-        memory.init_db()
+class _FakeCursor:
+    def __init__(self, one=None, many=None):
+        self._one = one
+        self._many = many if many is not None else []
 
+    def fetchone(self):
+        return self._one() if callable(self._one) else self._one
+
+    def fetchall(self):
+        return self._many
+
+
+class _FakeConn:
+    """脚本化假连接：execute 依次弹出预设的 cursor。"""
+
+    def __init__(self, cursors):
+        self.cursors = list(cursors)
+        self.executed = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+        if not self.cursors:
+            return _FakeCursor()
+        return self.cursors.pop(0)
+
+
+class TestMemory(unittest.TestCase):
     def tearDown(self):
-        memory.DB_PATH = self.old_db
-        self.tmp.cleanup()
+        memory.data_version = 0
 
     def test_init_db_is_idempotent(self):
-        memory.init_db()
-        memory.init_db()
+        with mock.patch("memory._connect", return_value=_FakeConn([])):
+            memory.init_db()
+            memory.init_db()
 
-    def test_save_then_load_roundtrip(self):
-        memory.save_message("u1", "user", "你好")
-        rows = memory.load_history("u1")
+    @mock.patch("clock.fmt_local", return_value="T")
+    @mock.patch("memory._connect")
+    def test_save_then_load_roundtrip(self, _connect, _fmt):
+        save_conn = _FakeConn([_FakeCursor(one=(0,)), _FakeCursor()])
+        load_conn = _FakeConn([_FakeCursor(many=[("s1", "你好", None, "2026-12-22 10:00:00")])])
+        _connect.side_effect = [save_conn, load_conn]
+
+        memory.save_message("s1", "s1", "你好")
+        rows = memory.load_history("s1")
+
+        self.assertEqual(rows, [{"role": "user", "content": "你好", "time": "T"}])
+        sql, params = save_conn.executed[1]
+        self.assertIn("INSERT", sql)
+        # (session_id, session_seq, speaker_id, listener_id, kind, content)
+        self.assertEqual(params, ("s1", 1, "s1", None, "你好"))
+
+    @mock.patch("clock.fmt_local", return_value="T")
+    @mock.patch("memory._connect")
+    def test_assistant_speaker_becomes_role_assistant(self, _connect, _fmt):
+        save_conn = _FakeConn([_FakeCursor(one=(0,)), _FakeCursor()])
+        load_conn = _FakeConn([_FakeCursor(many=[("assistant", "回复", None, "2026-12-22 10:00:01")])])
+        _connect.side_effect = [save_conn, load_conn]
+
+        memory.save_message("s1", "assistant", "回复")
+        rows = memory.load_history("s1")
+
+        self.assertEqual(rows[0]["role"], "assistant")
+        _, params = save_conn.executed[1]
+        self.assertEqual(params[2], "assistant")  # speaker_id 在第 3 个位置
+
+    @mock.patch("memory._connect")
+    def test_session_seq_increments(self, _connect):
+        conn1 = _FakeConn([_FakeCursor(one=(0,)), _FakeCursor()])
+        conn2 = _FakeConn([_FakeCursor(one=(1,)), _FakeCursor()])
+        _connect.side_effect = [conn1, conn2]
+
+        memory.save_message("s1", "s1", "a")
+        memory.save_message("s1", "s1", "b")
+
+        self.assertEqual(conn1.executed[1][1][1], 1)  # session_seq 第一次
+        self.assertEqual(conn2.executed[1][1][1], 2)  # 第二次
+
+    @mock.patch("clock.fmt_local", return_value="T")
+    @mock.patch("memory._connect")
+    def test_listener_id_returned_only_when_present(self, _connect, _fmt):
+        _connect.return_value = _FakeConn([_FakeCursor(many=[("s1", "x", "target", "2026-12-22 10:00:00")])])
+        rows = memory.load_history("s1")
+        self.assertEqual(rows[0]["listener_id"], "target")
+
+        _connect.return_value = _FakeConn([_FakeCursor(many=[("s1", "x", None, "2026-12-22 10:00:00")])])
+        rows2 = memory.load_history("s1")
+        self.assertNotIn("listener_id", rows2[0])
+
+    @mock.patch("memory._connect")
+    def test_list_sessions(self, _connect):
+        _connect.return_value = _FakeConn([_FakeCursor(many=[("s1", 2), ("s2", 1)])])
+        self.assertEqual(memory.list_sessions(), [("s1", 2), ("s2", 1)])
+
+    @mock.patch("memory._connect")
+    def test_query_messages_returns_full_rows(self, _connect):
+        created = datetime(2026, 12, 22, 10, 0, 0, tzinfo=timezone.utc)
+        _connect.return_value = _FakeConn([_FakeCursor(many=[
+            (1, "s1", 1, "s1", None, "a", None, created),
+        ])])
+        rows = memory.query_messages("s1")
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["role"], "user")
-        self.assertEqual(rows[0]["content"], "你好")
-        self.assertIn("time", rows[0])
-
-    def test_users_are_isolated(self):
-        memory.save_message("u1", "user", "A")
-        memory.save_message("u2", "user", "B")
-        self.assertEqual([r["content"] for r in memory.load_history("u1")], ["A"])
-        self.assertEqual([r["content"] for r in memory.load_history("u2")], ["B"])
-
-    def test_load_history_limit_returns_latest_in_order(self):
-        for i in range(5):
-            memory.save_message("u1", "user", f"m{i}")
-        rows = memory.load_history("u1", limit=2)
-        self.assertEqual([r["content"] for r in rows], ["m3", "m4"])
-
-    def test_trim_history_keeps_latest(self):
-        for i in range(50):
-            memory.save_message("u1", "user", f"m{i}")
-        memory.trim_history("u1", keep=40)
-        rows = memory.load_history("u1", limit=100)
-        self.assertEqual(len(rows), 40)
-        self.assertEqual(rows[0]["content"], "m10")
-        self.assertEqual(rows[-1]["content"], "m49")
-
-    def test_list_users_counts(self):
-        memory.save_message("u1", "user", "a")
-        memory.save_message("u1", "assistant", "b")
-        memory.save_message("u2", "user", "c")
-        self.assertEqual(memory.list_users(), [("u1", 2), ("u2", 1)])
-
-    def test_query_messages_filters_and_returns_full_rows(self):
-        memory.save_message("u1", "user", "a")
-        memory.save_message("u2", "user", "b")
-        rows = memory.query_messages("u1")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["content"], "a")
-        self.assertEqual(rows[0]["user_id"], "u1")
-        self.assertIn("created_at", rows[0])
-        self.assertEqual(len(memory.query_messages()), 2)
-
-    def test_dump_history_returns_all(self):
-        memory.save_message("u1", "user", "a")
-        memory.save_message("u1", "assistant", "b")
-        rows = memory.dump_history("u1")
-        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        r = rows[0]
+        self.assertEqual(r["session_id"], "s1")
+        self.assertEqual(r["role"], "user")
+        self.assertEqual(r["content"], "a")
+        self.assertEqual(r["session_seq"], 1)
+        self.assertIsNone(r["batch_id"])
+        self.assertEqual(r["created_at"], str(created))  # 原始绝对时间，不做本地转换
 
     def test_data_version_increases_after_write(self):
         before = memory.data_version
-        memory.save_message("u1", "user", "x")
+        with mock.patch("memory._connect", return_value=_FakeConn([_FakeCursor(one=(0,)), _FakeCursor()])):
+            memory.save_message("s1", "s1", "x")
         self.assertGreater(memory.data_version, before)
 
 
