@@ -127,3 +127,25 @@ Convo/
 ## 许可证
 
 [MIT License](LICENSE)
+
+## 更新日志
+
+> 本仓库对外版本号为 `1.0.x`；本地《长记忆任务书》等计划文档中的 `v2.1 / v2.2 / v3.0` 是内部文档版本，二者独立。完整明细见 [CHANGELOG.md](CHANGELOG.md)。
+
+### [1.0.3] - 2026-12-22 — 长记忆模块（第三版）
+
+- 新增 `longmem.py`（PostgreSQL + pgvector 长记忆 Store：`facts` / `current_fact` / `supersedes` / `memory_ops`）+ `embed.py`（SiliconFlow BGE-M3，1024 维）
+- 回复前按 `user_id` 检索当前有效事实注入提示词；未配置 PG 时自动禁用
+- 新增长记忆配置与测试（`tests/test_embed.py`、`tests/test_longmem.py`）
+
+### [1.0.2] - 2026-12-21 — 图片缓存 + 联网工具 + 测试（第二版）
+
+- 图片内容缓存（`media.py`，md5 内容寻址）；`view_image` 取回原图
+- 联网工具：`web_search` / `web_fetch`
+- 单元测试（`tests/`）+ GitHub Actions CI
+
+### [1.0.1] - 2026-12-20 — 端口-适配器隔离（第一版）
+
+- `message_types.py` 端口协议（`IncomingMessage` / `OutgoingMessage` / `Image` / `File`）
+- `core.py` Agent 主体（`run_agent` → `OutgoingMessage`）
+- `main.run(adapter)` 通用驱动；通用 `config.py`（平台配置移入私有适配层）
