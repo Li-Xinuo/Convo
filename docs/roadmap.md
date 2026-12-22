@@ -21,10 +21,11 @@
 - [x] 工具调用兜底：模型漏 `tool_calls`（`<invoke>` XML / 裸 JSON 数组）时自动识别并执行
 
 ### 记忆 / 界面
-- [x] **近期记忆（v3.0-0 已完成）**：PostgreSQL `archive` 库，按 `session_id` 分会话，**原文全量保留**（提示词只取最近 40 条 / 20 轮）；`messages` 表 8 列
+- [x] **近期记忆（v3.0-0 已完成）**：PostgreSQL `archive` 库，按 `session_id` 分会话，**原文全量保留**（提示词只取最近 40 条 / 20 轮）；`messages` 表 9 列（含 `batch_pos`）
+- [x] **L1 事件目录（v3.0-1）**：`events.py`（`events` 表：summary / entities / source_message_ids / event_time / batch_id / batch_seq / embedding[预留]）；`summary_agent.py` 事件整理 agent —— 每满 `summary_batch_size` 条消息异步整理一批（去噪、解指代、自包含短句）；`batch_id = "{session_id}_{轮次}"`；webui 有 L1 事件目录 tab
 - [x] **长记忆 MVP-0**（v2.2）：PostgreSQL + pgvector；`longmem.py`（`facts` / `current_fact` / `supersedes` / `memory_ops`）+ `embed.py`（SiliconFlow BGE-M3，1024 维）
 - [x] 长记忆检索注入：`core.run_agent` 每次回复前 `longmem.search` → `chat.build_messages(long_memory=…)`；未配置 / 初始化失败自动禁用
-- [x] 可视化 Web UI：表格 + 会话筛选 + SSE 实时刷新
+- [x] 可视化 Web UI：L0 原文 messages / L1 事件目录 events 双 tab + 会话筛选 + SSE 实时刷新
 
 ### 工程
 - [x] `README.md`、`docs/architecture.md`、`config.example.yaml`、`LICENSE`（MIT）、`.gitignore`、`requirements.txt`
@@ -32,7 +33,7 @@
 
 ## 下一步（Next）— v3.0 分层记忆（见《长记忆任务书 v3.0》）
 
-- [ ] **v3.0-1 L1 事件目录**：每满 40 条消息 → 事件整理 agent → `events`（自包含事件句、指代已解、`source_message_ids` 回链原文）
+- [ ] **v3.0-1 收尾**：尾批（不足 `summary_batch_size` 条）flush；`events.embedding` 写入（当前预留 NULL）
 - [ ] **v3.0-2 长记忆内部独立 agent → 图记忆**：`persons`（节点）+ `relations`（有向带属性边：类型 / 强度 / 状态 / 证据）
 - [ ] **v3.0-3 检索注入 + 验收**：`events` 检索注入【过往事件】，与 facts 共存
 - [ ] （v2.2 遗留仍有效）MVP-1 自动抽取 / MVP-2 双路 RRF —— 按 v3.0 的输入源（L1 事件目录）推进

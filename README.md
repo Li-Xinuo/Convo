@@ -9,8 +9,9 @@
 - **联网工具**：`web_search`（搜索）+ `web_fetch`（抓取网页正文）
 - **单 agent 工具调用**：`send_message`、`finish`、`view_image`、`web_search`、`web_fetch`
 - **近期记忆**：PostgreSQL 持久化（`archive` 库），按会话隔离，**原文全量保留**（提示词只取最近 20 轮 / 40 条）
+- **L1 事件目录（summary 层）**：每满 `summary_batch_size`（默认 40）条消息，事件整理 agent 异步归纳成自包含事件短句（`events` 表），经 `source_message_ids` 回链原文
 - **长期记忆（可选，MVP-0）**：PostgreSQL + pgvector 事实库（`facts` 等四表），回复前向量检索注入提示词；自动写入 / 抽取尚未接入主流程（下一步见 [docs/roadmap.md](docs/roadmap.md)）
-- **可视化 Web UI**：浏览器查看对话历史（表格 + 用户筛选 + SSE 实时刷新）
+- **可视化 Web UI**：浏览器查看记忆库（L0 原文 messages / L1 事件目录 events 双 tab + 会话筛选 + SSE 实时刷新）
 - **YAML 配置**：配置集中管理，缺失/读取失败自动回退默认值
 - **平台无关**：核心只认「消息进出」协议，不依赖任何具体平台
 
@@ -23,6 +24,8 @@
 │  core.py        从 IncomingMessage 推理出 OutgoingMessage            │
 │  chat.py        拼提示词 + 调 LLM + 描述图 + 联网搜索/抓取          │
 │  memory.py      近期记忆（PostgreSQL · archive）                     │
+│  events.py      L1 事件目录（summary 层 · events）                   │
+│  summary_agent.py  事件整理 agent（每批消息 → 事件短句）            │
 │  media.py       图片内容缓存（media.db）                             │
 │  longmem.py     长期记忆（PostgreSQL + pgvector，可选）              │
 │  embed.py       Embedding（SiliconFlow BGE-M3）                     │
@@ -68,8 +71,8 @@ pip install -r requirements.txt
 
 ### 配置
 
-1. 复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`（启用长期记忆还需 `SILICONFLOW_API_KEY`）；
-2. 复制 `config.example.yaml` 为 `config.yaml`，按需修改（`model` / `temperature` / `persona_path` / 近期记忆 `archive_dsn` / 长记忆 `postgres_dsn` 等）；
+1. 复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`（可选：`SILICONFLOW_API_KEY` 给长记忆 embedding，`DEEPSEEK_SUMMARY_API_KEY` 给 L1 事件整理 agent）；
+2. 复制 `config.example.yaml` 为 `config.yaml`，按需修改（`model` / `temperature` / `persona_path` / 近期记忆 `archive_dsn` / 长记忆 `postgres_dsn` / L1 `summary_batch_size` 等）；
 3. 在 `persona.md` 里写人设。
 
 ### 用法一：直接调用核心（无需适配层）
@@ -111,6 +114,8 @@ Convo/
 ├── core.py            # Agent 主体：IncomingMessage → OutgoingMessage
 ├── chat.py            # LLM 层：提示词 + 调用 + 描述图 + 联网
 ├── memory.py          # 近期记忆（PostgreSQL · archive）
+├── events.py          # L1 事件目录（archive.events）
+├── summary_agent.py   # 事件整理 agent（每批消息 → summary）
 ├── media.py           # 图片内容缓存（SQLite）
 ├── longmem.py         # 长期记忆（PostgreSQL + pgvector，可选）
 ├── embed.py           # Embedding 接口 + SiliconFlow BGE-M3 实现
@@ -134,6 +139,12 @@ Convo/
 ## 更新日志
 
 > 本仓库对外版本号为 `v1.x`；本地《长记忆任务书》等计划文档中的 `v2.1 / v2.2 / v3.0` 是内部文档版本，二者独立。完整明细见 [CHANGELOG.md](CHANGELOG.md)。
+
+### v1.1.1 - 2026-12-23 04:05:42 — L1 事件目录（summary 层）+ 事件整理 agent
+
+- 新增 `events.py`（L1 事件目录：`events` 表）+ `summary_agent.py`（事件整理 agent，每满 `summary_batch_size` 条消息异步整理一批）
+- `messages` 新增 `batch_pos`（消息在本批的第几条）；`batch_id` 改为 `"{session_id}_{轮次}"`
+- webui 新增「L1 · 事件目录」tab；配置新增 `summary_*`；`.env` 新增 `DEEPSEEK_SUMMARY_API_KEY`
 
 ### v1.1.0 - 2026-12-23 00:50:08 — 短期记忆迁 PostgreSQL
 

@@ -8,7 +8,7 @@
 
 ```
 核心（平台无关，可独立运行/上传）
-  core.py / chat.py / memory.py / media.py / longmem.py / embed.py / clock.py / tools.py / message_types.py / config.py / webui.py
+  core.py / chat.py / memory.py / events.py / summary_agent.py / media.py / longmem.py / embed.py / clock.py / tools.py / message_types.py / config.py / webui.py
         ▲  IncomingMessage（输入）
         │
         ▼  OutgoingMessage（输出）
@@ -25,6 +25,8 @@
 | 核心 | `core.py` | Agent 主体：`run_agent(in_msg, persona, api_key) -> OutgoingMessage`，驱动工具调用循环 |
 | 核心 | `chat.py` | LLM 层：读人设、拼提示词、调 DeepSeek、描述图、联网搜索/抓取 |
 | 核心 | `memory.py` | 近期记忆（PostgreSQL `archive` 库）：按 `session_id` 分会话、原文全量保留 |
+| 核心 | `events.py` | L1 事件目录（`archive` 库 `events` 表）：summary / entities / source_message_ids / event_time / batch_id / batch_seq / embedding；`init_db` / `save_events` / `list_events` / `batch_exists` |
+| 核心 | `summary_agent.py` | L1 事件整理 agent：每满 `summary_batch_size` 条消息（按 session_seq 确定性分批）→ 调 DeepSeek 归纳自包含事件短句 → 写 events → 回填 `messages.batch_id`；异步 |
 | 核心 | `media.py` | 图片内容缓存（SQLite）：md5 → 描述/原图/使用计数 |
 | 核心 | `longmem.py` | 长期记忆（PostgreSQL + pgvector）：`facts`/`current_fact`/`supersedes`/`memory_ops`；`commit_fact`/`update_fact`/`forget`/`list_facts`/`recall`/`search`，`scope_id` 隔离 + 审计 |
 | 核心 | `embed.py` | Embedder 接口（`embed` / `embed_batch`）；首版实现 = SiliconFlow BGE-M3 |
@@ -70,7 +72,7 @@ class OutgoingMessage:
 ## 三、依赖方向（单向）
 
 ```
-run 入口（私有） ──► main.run(adapter) ──► core / chat / memory / media / tools / config / webui
+run 入口（私有） ──► main.run(adapter) ──► core / chat / memory / events / summary_agent / media / tools / config / webui
                        ▲
                        └── adapter（私有）实现 start/receive/send_texts/stop
 ```
@@ -100,6 +102,9 @@ run 入口（私有） ──► main.run(adapter) ──► core / chat / memor
 适配层把 texts 逐条发出去（分条、延迟、超长切分由适配层按平台约束处理）
 ```
 
+**L1 事件整理（异步）**：`main` 循环在每次回复后调 `summary_agent.maybe_summarize_async(session_id)`；
+某会话每满 `summary_batch_size` 条未整理消息 → 事件整理 agent（这一批 + 上一批末尾 4 条上下文）→ 自包含事件短句 → `events` 表 → 回填 `messages.batch_id`。
+
 ## 五、数据模型
 
 近期历史为单表 `messages`（PostgreSQL，`archive` 库，原文全量保留）：
@@ -107,12 +112,28 @@ run 入口（私有） ──► main.run(adapter) ──► core / chat / memor
 ```
 id          BIGINT IDENTITY PRIMARY KEY
 session_id  TEXT    NOT NULL   -- 会话容器 / scope（授权主体）
-session_seq INT     NOT NULL   -- 该会话内第几条（每 40 条切一块做 summary）
+session_seq INT     NOT NULL   -- 该会话内第几条（不重置）
+batch_pos   INT     NOT NULL   -- 该条在本批的第几条（((session_seq-1) % summary_batch_size)+1）
 speaker_id  TEXT    NOT NULL   -- 谁说的（用户=session_id；机器人='assistant'）
 listener_id TEXT               -- 对谁说（私聊=NULL）
 content     TEXT    NOT NULL
 created_at  timestamptz NOT NULL DEFAULT now()  -- 绝对时间
-batch_id    TEXT               -- 40 条一批的批号
+batch_id    TEXT               -- 批号 "{session_id}_{轮次}"（轮次 = ceil(session_seq / summary_batch_size)）
+```
+
+L1 事件目录为 `events` 表（同一 `archive` 库）：
+
+```
+id                  BIGINT IDENTITY PRIMARY KEY
+session_id          TEXT NOT NULL
+summary             TEXT NOT NULL        -- 自包含事件短句（指代已解）
+entities            jsonb                -- 提到的人/物
+source_message_ids  BIGINT[]             -- → L0 messages.id
+event_time          timestamptz          -- 事件发生时间（可空）
+batch_id            TEXT NOT NULL        -- "{session_id}_{轮次}"（ceil(session_seq / summary_batch_size)）
+batch_seq           INT NOT NULL         -- 批内第几条 event；UNIQUE (batch_id, batch_seq)
+embedding           vector(1024)         -- 预留，当前 NULL
+created_at          timestamptz NOT NULL DEFAULT now()
 ```
 
 图片缓存是独立的 `media.db`（两张表）：
@@ -147,6 +168,7 @@ media_usage
 6. **单 agent 循环**：短回复 + 人格一致性场景下，单 agent 在时延与质量上均更优。
 7. **配置集中在 YAML、密钥在 .env**：`config.yaml` 本地、`config.example.yaml` 提交、`.env` 被忽略。
 8. **长期记忆 MVP-0（可选）**：事实库与近期历史分离；回复前向量 top-k 检索注入；未配置 PG 时自动禁用。当前只接「建库 + 检索注入」，自动写入 / 抽取尚未接入——下一步见 `docs/roadmap.md`（v3.0：L1 事件目录、L2 图记忆）。
+9. **分层记忆**：L0 原文（`messages`，全量保留）→ L1 事件目录（`events`，每批 summary、去噪提纯、`source_message_ids` 回链）→ L2 长记忆（`longmem` facts）；L0 与 L1 同在 `archive` 库。
 
 ## 七、扩展点
 

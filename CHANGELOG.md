@@ -4,6 +4,24 @@
 > 版本说明：本仓库对外版本号采用 `v1.x`；本地计划文档（《长记忆任务书》等）中的 `v2.1 / v2.2 / v3.0` 是内部文档版本，二者独立、不一一对应。
 > 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## v1.1.1 - 2026-12-23 04:05:42 — L1 事件目录（summary 层）+ 事件整理 agent
+
+### Added
+- `events.py`：L1 事件目录（`archive` 库 `events` 表）：summary / entities / source_message_ids / event_time / batch_id / batch_seq / embedding(预留) / created_at；`init_db` / `save_events` / `list_events` / `batch_exists`
+- `summary_agent.py`：事件整理 agent —— 每满 `summary_batch_size` 条消息，用独立 DeepSeek Key 调模型（去噪 / 解指代 / 归纳自包含事件短句）→ 校验 → 写 `events` → 回填 `messages.batch_id`；后台异步、幂等
+- `messages.batch_pos`：该条消息在本批的第几条（`((session_seq-1) % summary_batch_size)+1`），批次边界由 session_seq 确定性映射
+- 配置：`summary_model` / `summary_temperature` / `summary_max_tokens` / `summary_batch_size`；`.env` 新增 `DEEPSEEK_SUMMARY_API_KEY`
+- webui：新增「L1 · 事件目录（events）」tab（会话筛选 + SSE 实时刷新）；messages 表新增 `batch_pos` 列
+- 测试：`tests/test_events.py`、`tests/test_summary_agent.py`
+
+### Changed
+- `batch_id` 格式改为 `"{session_id}_{轮次}"`（轮次 = ceil(session_seq / summary_batch_size)，如 `123_205`），替代原 messages id 范围
+- `memory.py`：新增 `mark_batch()`；`init_db()` 会按当前 `summary_batch_size` 重算 `batch_pos`
+- webui：SSE 端点改为 `/api/sse`（`/api/events` 现为 events 数据接口）
+
+### Fixed
+- 一批产出 0 条事件（全是噪音）后反复重跑同一批的问题 → 已整理判断改用 `messages.batch_id`；`events.batch_exists` 仅作崩溃恢复
+
 ## v1.1.0 - 2026-12-23 00:50:08 — 短期记忆迁 PostgreSQL
 
 ### Changed
