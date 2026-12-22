@@ -8,7 +8,7 @@
 
 ```
 核心（平台无关，可独立运行/上传）
-  core.py / chat.py / memory.py / media.py / tools.py / message_types.py / config.py / webui.py
+  core.py / chat.py / memory.py / media.py / longmem.py / embed.py / tools.py / message_types.py / config.py / webui.py
         ▲  IncomingMessage（输入）
         │
         ▼  OutgoingMessage（输出）
@@ -26,6 +26,8 @@
 | 核心 | `chat.py` | LLM 层：读人设、拼提示词、调 DeepSeek、描述图、联网搜索/抓取 |
 | 核心 | `memory.py` | 近期记忆（SQLite）：按 `user_id` 隔离的历史读写 |
 | 核心 | `media.py` | 图片内容缓存（SQLite）：md5 → 描述/原图/使用计数 |
+| 核心 | `longmem.py` | 长期记忆（PostgreSQL + pgvector）：`facts`/`current_fact`/`supersedes`/`memory_ops`；`commit_fact`/`update_fact`/`forget`/`list_facts`/`recall`/`search`，`scope_id` 隔离 + 审计 |
+| 核心 | `embed.py` | Embedder 接口（`embed` / `embed_batch`）；首版实现 = SiliconFlow BGE-M3 |
 | 核心 | `tools.py` | 工具调用层：`send_message`（返回文本）/ `finish` / `view_image` / `web_search` / `web_fetch` |
 | 核心 | `message_types.py` | 端口协议：`IncomingMessage` / `OutgoingMessage` / `Image` / `File` |
 | 核心 | `config.py` | 通用配置（不含任何平台配置） |
@@ -85,7 +87,8 @@ run 入口（私有） ──► main.run(adapter) ──► core / chat / memor
         │     ├─ 命中缓存 → 用描述（不重送原图）
         │     └─ 未命中 → 原图送主模型 + 额外 vision 调用生成描述并入库
         ├─ memory.load_history(user_id)      读近期历史
-        ├─ chat.build_messages(...)          拼提示词（人设 + 工具说明 + 历史 + 新消息）
+        ├─ longmem.search(user_id, text)     （可选）检索当前有效事实 → 注入【长期记忆】
+        ├─ chat.build_messages(...)          拼提示词（人设 + 工具说明 + 历史 + 新消息 + 长期记忆）
         ├─ 工具循环：
         │    chat.call_deepseek(tools=...)
         │      ├─ tool_calls → tools.execute_tool → 结果喂回 → 再问
@@ -129,6 +132,7 @@ media_usage
   PRIMARY KEY (md5, user_id)
 ```
 
+长期记忆（可选）为 PostgreSQL + pgvector（`longmem` 库），四张表：`facts`（事实版本，含 embedding）、`current_fact`（当前指针）、`supersedes`（版本替代边）、`memory_ops`（审计日志）。
 ## 六、关键设计决策
 
 1. **端口-适配器分离**：核心与平台解耦，换平台只换适配层；公开仓库不包含任何平台实现。
@@ -138,6 +142,7 @@ media_usage
 5. **联网能力走 LLM 的搜索/抓取接口**：`chat.web_search` / `chat.web_fetch`，工具描述提示「先搜，再读最相关网页正文」。
 6. **单 agent 循环**：短回复 + 人格一致性场景下，单 agent 在时延与质量上均更优。
 7. **配置集中在 YAML、密钥在 .env**：`config.yaml` 本地、`config.example.yaml` 提交、`.env` 被忽略。
+8. **长期记忆 MVP-0（可选）**：事实库与近期历史分离；回复前向量 top-k 检索注入；未配置 PG 时自动禁用。当前只接「建库 + 检索注入」，自动写入 / 抽取尚未接入——下一步见 `docs/roadmap.md`（v3.0：短期记忆迁 PostgreSQL、L1 事件目录、L2 图记忆）。
 
 ## 七、扩展点
 

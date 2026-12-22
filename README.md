@@ -9,6 +9,7 @@
 - **联网工具**：`web_search`（搜索）+ `web_fetch`（抓取网页正文）
 - **单 agent 工具调用**：`send_message`、`finish`、`view_image`、`web_search`、`web_fetch`
 - **近期记忆**：SQLite 持久化，按用户隔离，每人保留 20 轮（40 条）窗口
+- **长期记忆（可选，MVP-0）**：PostgreSQL + pgvector 事实库（`facts` 等四表），回复前向量检索注入提示词；自动写入 / 抽取尚未接入主流程（下一步见 [docs/roadmap.md](docs/roadmap.md)）
 - **可视化 Web UI**：浏览器查看对话历史（表格 + 用户筛选 + SSE 实时刷新）
 - **YAML 配置**：配置集中管理，缺失/读取失败自动回退默认值
 - **平台无关**：核心只认「消息进出」协议，不依赖任何具体平台
@@ -23,6 +24,8 @@
 │  chat.py        拼提示词 + 调 LLM + 描述图 + 联网搜索/抓取          │
 │  memory.py      近期记忆（SQLite）                                   │
 │  media.py       图片内容缓存（media.db）                             │
+│  longmem.py     长期记忆（PostgreSQL + pgvector，可选）              │
+│  embed.py       Embedding（SiliconFlow BGE-M3）                     │
 │  tools.py       工具定义（send_message/finish/view_image/web_*）    │
 │  message_types.py  端口协议（IncomingMessage / OutgoingMessage）      │
 │  config.py      通用配置                                             │
@@ -53,6 +56,7 @@
 
 - Python 3.12+
 - 一个 LLM API Key（默认 DeepSeek，`chat.py` 用 OpenAI 兼容格式，改配置即可换）
+- （可选）长期记忆：本地 PostgreSQL + pgvector（Docker）+ SiliconFlow API Key；未配置时自动关闭
 
 ### 安装依赖
 
@@ -62,8 +66,8 @@ pip install -r requirements.txt
 
 ### 配置
 
-1. 复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`；
-2. 复制 `config.example.yaml` 为 `config.yaml`，按需修改（`model` / `temperature` / `persona_path` 等）；
+1. 复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`（启用长期记忆还需 `SILICONFLOW_API_KEY`）；
+2. 复制 `config.example.yaml` 为 `config.yaml`，按需修改（`model` / `temperature` / `persona_path` / 长记忆 `postgres_dsn` 等）；
 3. 在 `persona.md` 里写人设。
 
 ### 用法一：直接调用核心（无需适配层）
@@ -106,6 +110,8 @@ Convo/
 ├── chat.py            # LLM 层：提示词 + 调用 + 描述图 + 联网
 ├── memory.py          # 近期记忆（SQLite）
 ├── media.py           # 图片内容缓存（SQLite）
+├── longmem.py         # 长期记忆（PostgreSQL + pgvector，可选）
+├── embed.py           # Embedding 接口 + SiliconFlow BGE-M3 实现
 ├── tools.py           # 工具调用层
 ├── message_types.py   # 端口协议（输入/输出类型）
 ├── config.py          # 通用配置

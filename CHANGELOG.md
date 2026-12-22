@@ -2,6 +2,14 @@
 
 本文件按时间记录项目的重要变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## 2026-12-21 — 长记忆模块（v2.2）
+
+### Added
+- `longmem.py`：长记忆 Store（PostgreSQL + pgvector，MVP-0）：`init_db` / `commit_fact` / `update_fact` / `forget` / `list_facts` / `recall` / `search`，按 `scope_id`（user_id）隔离 + `memory_ops` 审计
+- `embed.py`：Embedder 接口（`embed` / `embed_batch`）+ SiliconFlow BGE-M3 实现（1024 维）
+- 回复前检索注入：`core.run_agent` 按 user_id 检索当前有效事实，经 `chat.build_messages(long_memory=...)` 作为背景注入提示词
+- 配置：`postgres_dsn` / `embedding_base_url` / `embedding_model` / `embedding_dim`；`postgres_dsn` 留空或初始化失败 = 自动禁用长记忆，不影响主流程
+
 ## 2026-12-20 — 端口-适配器重构（v2.1）
 
 ### Added
