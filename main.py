@@ -15,9 +15,11 @@ import sys
 
 import chat
 import core
+import events
 import longmem
 import media
 import memory
+import summary_agent
 import webui
 from config import CONFIG, resolve_path
 
@@ -28,6 +30,7 @@ def run(adapter):
     """装配 + 驱动循环。adapter 是任意实现上述四方法的对象。"""
     # 装配：初始化核心依赖的本地存储
     memory.init_db()
+    events.init_db()
     media.init_db()
 
     # 装配：长记忆（可选）；初始化失败只禁用，不影响主流程
@@ -58,6 +61,10 @@ def run(adapter):
         print("错误：未找到 DeepSeek API Key（.env 或环境变量）。", file=sys.stderr)
         return
 
+    summary_api_key = summary_agent.get_api_key()
+    if not summary_api_key:
+        print("提示：未配置 DEEPSEEK_SUMMARY_API_KEY，L1 事件整理未启用。", file=sys.stderr)
+
     print("开始监听消息（Ctrl+C 退出）。")
 
     # 驱动循环
@@ -74,6 +81,10 @@ def run(adapter):
                     print(f"[已发送] sent={resp.get('sent')}")
                 except Exception as e:
                     print(f"发送失败：{e}", file=sys.stderr)
+
+            # L1 事件整理（记忆数据库管理 agent）：每满 40 条未整理消息，后台整理一批
+            if summary_api_key:
+                summary_agent.maybe_summarize_async(in_msg.user_id, summary_api_key)
     except KeyboardInterrupt:
         print("\n正在停止...")
     finally:

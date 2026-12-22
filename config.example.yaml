@@ -37,3 +37,11 @@ embedding_model: BAAI/bge-m3
 embedding_dim: 1024
 # 档案层（近期记忆原文）所在库；与长记忆库分库。不填 = 近期记忆不可用
 archive_dsn: ""
+
+# ===================== L1 事件整理 agent（记忆数据库管理 agent）=====================
+# 每满 40 条未整理消息触发一次 summary；API Key 在 .env 的 DEEPSEEK_SUMMARY_API_KEY
+summary_model: deepseek-flash
+summary_temperature: 0.2
+summary_max_tokens: 4096
+# 每批多少条消息触发一次 summary（也是 messages.batch_pos 的周期）
+summary_batch_size: 40

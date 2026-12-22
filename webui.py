@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""可视化 Web UI：在浏览器里查看 PostgreSQL 对话历史（表格 + 用户筛选）。
+"""可视化 Web UI：在浏览器里查看 PostgreSQL 记忆库（表格 + 会话筛选 + SSE 实时刷新）。
+
+- L0 · messages：近期记忆原文（原始绝对时间，不做本地转换）
+- L1 · events：事件目录 / summary 层（全列原样显示）
 
 启动后浏览器打开 http://127.0.0.1:<viewer_port>。
 """
@@ -12,6 +15,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+import events
 import memory
 from config import CONFIG
 
@@ -29,10 +33,13 @@ HTML = """<!DOCTYPE html>
   h2 { margin: 0 0 12px; }
   .toolbar { margin-bottom: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   select, button { font-size: 14px; padding: 4px 10px; }
+  .tabs { margin-bottom: 12px; display: flex; gap: 6px; }
+  .tab { border: 1px solid #ccc; background: #f5f5f5; cursor: pointer; border-radius: 4px 4px 0 0; }
+  .tab.active { background: #1a73e8; color: #fff; border-color: #1a73e8; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th, td { border: 1px solid #ddd; padding: 6px 10px; text-align: left; vertical-align: top; }
   th { background: #f5f5f5; position: sticky; top: 0; }
-  td.content { white-space: pre-wrap; word-break: break-word; max-width: 560px; }
+  td.content, td.summary { white-space: pre-wrap; word-break: break-word; max-width: 560px; }
   td.id, td.session_id, td.seq, td.speaker, td.listener, td.time, td.batch { white-space: nowrap; }
   #summary { color: #666; font-size: 13px; }
 </style>
@@ -44,17 +51,44 @@ HTML = """<!DOCTYPE html>
   <button onclick="refresh()">刷新</button>
   <span id="summary"></span>
 </div>
+<div class="tabs">
+  <button id="tabMessages" class="tab active" onclick="switchView('messages')">L0 · 聊天记录（messages）</button>
+  <button id="tabEvents" class="tab" onclick="switchView('events')">L1 · 事件目录（events）</button>
+</div>
+<div id="view-messages">
 <table>
   <thead>
     <tr>
-      <th>id</th><th>session_id</th><th>session_seq</th>
+      <th>id</th><th>session_id</th><th>session_seq</th><th>batch_pos</th>
       <th>speaker_id</th><th>listener_id</th>
       <th>content</th><th>created_at</th><th>batch_id</th>
     </tr>
   </thead>
   <tbody id="tbody"></tbody>
 </table>
+</div>
+<div id="view-events" style="display:none">
+<table>
+  <thead>
+    <tr>
+      <th>id</th><th>session_id</th><th>summary</th><th>entities</th>
+      <th>source_message_ids</th><th>event_time</th><th>batch_id</th>
+      <th>batch_seq</th><th>embedding</th><th>created_at</th>
+    </tr>
+  </thead>
+  <tbody id="eventsBody"></tbody>
+</table>
+</div>
 <script>
+let currentView = 'messages';
+function switchView(v) {
+  currentView = v;
+  document.getElementById('view-messages').style.display = (v === 'messages') ? '' : 'none';
+  document.getElementById('view-events').style.display = (v === 'events') ? '' : 'none';
+  document.getElementById('tabMessages').className = 'tab' + (v === 'messages' ? ' active' : '');
+  document.getElementById('tabEvents').className = 'tab' + (v === 'events' ? ' active' : '');
+  refresh();
+}
 async function loadUsers() {
   const resp = await fetch('/api/users');
   const users = await resp.json();
@@ -74,30 +108,54 @@ function esc(s) {
 }
 async function refresh() {
   const uid = document.getElementById('userSelect').value;
-  const url = uid ? '/api/messages?session_id=' + encodeURIComponent(uid) : '/api/messages';
-  const resp = await fetch(url);
-  const data = await resp.json();
-  const tbody = document.getElementById('tbody');
-  tbody.innerHTML = '';
-  for (const m of data.messages) {
-    const tr = document.createElement('tr');
-    tr.innerHTML = '<td class="id">' + m.id + '</td>'
-      + '<td class="session_id">' + esc(m.session_id) + '</td>'
-      + '<td class="seq">' + m.session_seq + '</td>'
-      + '<td class="speaker">' + esc(m.speaker_id) + '</td>'
-      + '<td class="listener">' + esc(m.listener_id || '') + '</td>'
-      + '<td class="content">' + esc(m.content) + '</td>'
-      + '<td class="time">' + esc(m.created_at) + '</td>'
-      + '<td class="batch">' + esc(m.batch_id || '') + '</td>';
-    tbody.appendChild(tr);
+  if (currentView === 'messages') {
+    const url = uid ? '/api/messages?session_id=' + encodeURIComponent(uid) : '/api/messages';
+    const resp = await fetch(url);
+    const data = await resp.json();
+    const tbody = document.getElementById('tbody');
+    tbody.innerHTML = '';
+    for (const m of data.messages) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td class="id">' + m.id + '</td>'
+        + '<td class="session_id">' + esc(m.session_id) + '</td>'
+        + '<td class="seq">' + m.session_seq + '</td>'
+        + '<td class="seq">' + m.batch_pos + '</td>'
+        + '<td class="speaker">' + esc(m.speaker_id) + '</td>'
+        + '<td class="listener">' + esc(m.listener_id || '') + '</td>'
+        + '<td class="content">' + esc(m.content) + '</td>'
+        + '<td class="time">' + esc(m.created_at) + '</td>'
+        + '<td class="batch">' + esc(m.batch_id || '') + '</td>';
+      tbody.appendChild(tr);
+    }
+    document.getElementById('summary').textContent = '共 ' + data.messages.length + ' 条 · 更新于 ' + new Date().toLocaleTimeString();
+  } else {
+    const url = uid ? '/api/events?session_id=' + encodeURIComponent(uid) : '/api/events';
+    const resp = await fetch(url);
+    const data = await resp.json();
+    const tbody = document.getElementById('eventsBody');
+    tbody.innerHTML = '';
+    for (const e of data.events) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td class="id">' + e.id + '</td>'
+        + '<td class="session_id">' + esc(e.session_id) + '</td>'
+        + '<td class="summary">' + esc(e.summary) + '</td>'
+        + '<td>' + esc(e.entities === null ? '' : JSON.stringify(e.entities)) + '</td>'
+        + '<td>' + esc(e.source_message_ids === null ? '' : JSON.stringify(e.source_message_ids)) + '</td>'
+        + '<td class="time">' + esc(e.event_time || '') + '</td>'
+        + '<td class="batch">' + esc(e.batch_id) + '</td>'
+        + '<td class="seq">' + e.batch_seq + '</td>'
+        + '<td>' + esc(e.embedding === null ? '' : e.embedding) + '</td>'
+        + '<td class="time">' + esc(e.created_at) + '</td>';
+      tbody.appendChild(tr);
+    }
+    document.getElementById('summary').textContent = '共 ' + data.events.length + ' 条 · 更新于 ' + new Date().toLocaleTimeString();
   }
-  document.getElementById('summary').textContent = '共 ' + data.messages.length + ' 条 · 更新于 ' + new Date().toLocaleTimeString();
 }
 document.getElementById('userSelect').addEventListener('change', refresh);
 loadUsers();
 refresh();
 // SSE：服务端在数据变化时主动推送，收到就刷新（真·实时）
-const es = new EventSource('/api/events');
+const es = new EventSource('/api/sse');
 es.onmessage = () => { loadUsers(); refresh(); };
 </script>
 </body>
@@ -127,6 +185,11 @@ class Handler(BaseHTTPRequestHandler):
             rows = memory.query_messages(uid)
             self._send(200, json.dumps({"messages": rows}, ensure_ascii=False), "application/json; charset=utf-8")
         elif parsed.path == "/api/events":
+            qs = parse_qs(parsed.query)
+            sid = qs.get("session_id", [""])[0] or None
+            rows = events.list_events(sid)
+            self._send(200, json.dumps({"events": rows}, ensure_ascii=False), "application/json; charset=utf-8")
+        elif parsed.path == "/api/sse":
             self._handle_sse()
         else:
             self._send(404, "not found", "text/plain; charset=utf-8")
@@ -139,15 +202,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
         self.end_headers()
-        last = memory.data_version
+        last = (memory.data_version, events.data_version)
         try:
             # 连上先推一条，让客户端立刻刷新一次
             self.wfile.write(b"data: refresh\n\n")
             self.wfile.flush()
             while True:
                 time.sleep(0.3)
-                if memory.data_version != last:
-                    last = memory.data_version
+                now = (memory.data_version, events.data_version)
+                if now != last:
+                    last = now
                     self.wfile.write(b"data: refresh\n\n")
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):

@@ -40,6 +40,11 @@ DEFAULTS = {
     "embedding_dim": 1024,
     # 档案层（原文库 / 事件目录）：近期记忆 messages 所在库；与长记忆库分库
     "archive_dsn": "",               # 例：postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5433/archive
+    # L1 事件整理 agent（记忆数据库管理 agent）
+    "summary_model": "deepseek-flash",
+    "summary_temperature": 0.2,
+    "summary_max_tokens": 4096,
+    "summary_batch_size": 40,        # 每批多少条消息触发一次 summary（messages.batch_pos 的周期）
 }
 
 

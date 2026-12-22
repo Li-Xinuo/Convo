@@ -61,8 +61,8 @@ class TestMemory(unittest.TestCase):
         self.assertEqual(rows, [{"role": "user", "content": "你好", "time": "T"}])
         sql, params = save_conn.executed[1]
         self.assertIn("INSERT", sql)
-        # (session_id, session_seq, speaker_id, listener_id, kind, content)
-        self.assertEqual(params, ("s1", 1, "s1", None, "你好"))
+        # (session_id, session_seq, batch_pos, speaker_id, listener_id, content)
+        self.assertEqual(params, ("s1", 1, 1, "s1", None, "你好"))
 
     @mock.patch("clock.fmt_local", return_value="T")
     @mock.patch("memory._connect")
@@ -76,7 +76,7 @@ class TestMemory(unittest.TestCase):
 
         self.assertEqual(rows[0]["role"], "assistant")
         _, params = save_conn.executed[1]
-        self.assertEqual(params[2], "assistant")  # speaker_id 在第 3 个位置
+        self.assertEqual(params[3], "assistant")  # speaker_id 在第 4 个位置
 
     @mock.patch("memory._connect")
     def test_session_seq_increments(self, _connect):
@@ -107,10 +107,29 @@ class TestMemory(unittest.TestCase):
         self.assertEqual(memory.list_sessions(), [("s1", 2), ("s2", 1)])
 
     @mock.patch("memory._connect")
+    def test_mark_batch_updates_seq_range(self, _connect):
+        conn = _FakeConn([])
+        _connect.return_value = conn
+        memory.mark_batch("s1", 1, 40, "12-51")
+        sql, params = conn.executed[0]
+        self.assertIn("UPDATE messages SET batch_id", sql)
+        self.assertEqual(params, ("12-51", "s1", 1, 40))
+
+    @mock.patch("memory._connect")
+    def test_batch_pos_cycles_with_batch_size(self, _connect):
+        conn = _FakeConn([_FakeCursor(one=(5,)), _FakeCursor()])
+        _connect.return_value = conn
+        with mock.patch.dict(memory.CONFIG, {"summary_batch_size": 5}):
+            memory.save_message("s1", "s1", "x")
+        _, params = conn.executed[1]
+        self.assertEqual(params[1], 6)  # session_seq
+        self.assertEqual(params[2], 1)  # batch_pos = ((6-1) % 5) + 1
+
+    @mock.patch("memory._connect")
     def test_query_messages_returns_full_rows(self, _connect):
         created = datetime(2026, 12, 22, 10, 0, 0, tzinfo=timezone.utc)
         _connect.return_value = _FakeConn([_FakeCursor(many=[
-            (1, "s1", 1, "s1", None, "a", None, created),
+            (1, "s1", 1, 1, "s1", None, "a", None, created),
         ])])
         rows = memory.query_messages("s1")
         self.assertEqual(len(rows), 1)
@@ -119,6 +138,7 @@ class TestMemory(unittest.TestCase):
         self.assertEqual(r["role"], "user")
         self.assertEqual(r["content"], "a")
         self.assertEqual(r["session_seq"], 1)
+        self.assertEqual(r["batch_pos"], 1)
         self.assertIsNone(r["batch_id"])
         self.assertEqual(r["created_at"], str(created))  # 原始绝对时间，不做本地转换
 
