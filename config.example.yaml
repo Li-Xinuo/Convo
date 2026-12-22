@@ -27,3 +27,11 @@ max_tool_rounds: 10
 
 # 可视化 Web UI 端口（浏览器打开 http://127.0.0.1:8765）
 viewer_port: 8765
+
+# ===================== 长记忆（PostgreSQL + pgvector）=====================
+# PostgreSQL 连接串（Docker 里的 pgvector 库）；不填 = 长记忆功能关闭
+postgres_dsn: ""
+# Embedding 走 SiliconFlow 的 BGE-M3（OpenAI 兼容 embeddings 接口，1024 维）
+embedding_base_url: https://api.siliconflow.cn/v1/embeddings
+embedding_model: BAAI/bge-m3
+embedding_dim: 1024

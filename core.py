@@ -13,6 +13,7 @@ import sys
 from datetime import datetime
 
 import chat
+import longmem
 import media
 import memory
 import tools
@@ -22,6 +23,9 @@ from message_types import IncomingMessage, OutgoingMessage
 HISTORY_LIMIT = CONFIG["history_limit"]
 SHOW_PROMPT = CONFIG["show_prompt"]
 MAX_TOOL_ROUNDS = CONFIG["max_tool_rounds"]
+
+# 长记忆开关：由 main.run 初始化成功后置 True；失败保持 False（禁用长记忆，不影响主流程）
+LONGMEM_ENABLED = False
 
 
 def _redact_content(content):
@@ -111,9 +115,21 @@ def run_agent(in_msg, persona, api_key):
 
     current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     history = memory.load_history(user_id, HISTORY_LIMIT)
+
+    # 长记忆：检索本用户当前有效的事实，作为背景注入提示词（失败只降级，不中断）
+    facts = []
+    if LONGMEM_ENABLED:
+        try:
+            facts = longmem.search(user_id, current_text, top_k=5)
+        except Exception as e:
+            print(f"[长记忆] 检索失败：{e}", file=sys.stderr)
+    if facts:
+        print(f"[长记忆] 注入 {len(facts)} 条：{facts[0]['fact']}")
+
     messages = chat.build_messages(
         persona, "", history, current_text, user_label,
         current_time=current_time, images=images, files=files,
+        long_memory=facts,
     )
 
     if SHOW_PROMPT:

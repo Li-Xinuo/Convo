@@ -33,6 +33,11 @@ DEFAULTS = {
     "max_tokens": 2048,
     "max_tool_rounds": 10,          # 工具调用最大轮数（防死循环）
     "viewer_port": 8765,            # 可视化 Web UI 端口
+    # 长记忆（PostgreSQL + pgvector；postgres_dsn 留空 = 关闭长记忆）
+    "postgres_dsn": "",             # 例：postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5433/longmem
+    "embedding_base_url": "https://api.siliconflow.cn/v1/embeddings",
+    "embedding_model": "BAAI/bge-m3",
+    "embedding_dim": 1024,
 }
 
 

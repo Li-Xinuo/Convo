@@ -15,6 +15,7 @@ import sys
 
 import chat
 import core
+import longmem
 import media
 import memory
 import webui
@@ -29,17 +30,26 @@ def run(adapter):
     memory.init_db()
     media.init_db()
 
-    # 装配：启动应用连接层
-    if not adapter.start():
-        print("适配层启动失败，退出。", file=sys.stderr)
-        return
+    # 装配：长记忆（可选）；初始化失败只禁用，不影响主流程
+    try:
+        longmem.init_db()
+        core.LONGMEM_ENABLED = True
+    except Exception as e:
+        print(f"[长记忆] 初始化失败，本次运行禁用长记忆：{e}", file=sys.stderr)
+        core.LONGMEM_ENABLED = False
 
-    # 装配：通用可视化查看器（读 history.db，与平台无关）
+    # 装配：通用可视化查看器（读 history.db，与平台无关）。
+    # 先启动它：其浏览器页面先打开，让适配层的页面后开、位于最上层，方便改设置。
     try:
         webui.start()
         webui.open_browser()
     except OSError as e:
         print(f"[UI] 可视化 UI 启动失败（端口可能被占用）：{e}", file=sys.stderr)
+
+    # 装配：启动应用连接层（其页面后开，位于最上层）
+    if not adapter.start():
+        print("适配层启动失败，退出。", file=sys.stderr)
+        return
 
     # 装配：核心需要的输入
     persona = chat.load_persona(PERSONA_PATH)

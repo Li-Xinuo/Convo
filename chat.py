@@ -72,11 +72,12 @@ def load_persona(path):
         return f.read().strip()
 
 
-def build_messages(persona, setting, history, current, user_label, bot_label="我", current_time="", images=None, files=None):
+def build_messages(persona, setting, history, current, user_label, bot_label="我", current_time="", images=None, files=None, long_memory=None):
     """拼装 messages。
 
     - persona / setting 合并为 system 消息；
     - history 拍平成一段文本，作为一条 user 消息；
+    - long_memory 作为一条「长期记忆背景」user 消息注入；
     - current + images + files 作为最后一条 user 消息；有图片时 content 是多模态数组。
     """
     persona = (persona or "").strip()
@@ -103,6 +104,14 @@ def build_messages(persona, setting, history, current, user_label, bot_label="�
             sender = bot_label if role == "assistant" else user_label
             lines.append(f"[{t}] {sender}：{content}")
         messages.append({"role": "user", "content": "\n".join(lines)})
+
+    # 长期记忆（本 scope 当前有效的事实，作为背景参考）
+    long_memory = long_memory or []
+    if long_memory:
+        lm_lines = ["【长期记忆】以下是关于这位用户、你已知且当前有效的长期事实（仅作背景参考，相关时才用，不要逐条复述）："]
+        for i, f in enumerate(long_memory, 1):
+            lm_lines.append(f"{i}. {f['fact'] if isinstance(f, dict) else f}")
+        messages.append({"role": "user", "content": "\n".join(lm_lines)})
 
     # 新消息（文本 + 可选图片 + 可选文件）
     current = (current or "").strip()
