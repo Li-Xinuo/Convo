@@ -8,7 +8,7 @@
 - **图片内容缓存**：以图片字节的 md5 做内容寻址（独立 `media.db`），重复图复用描述、省 token；需要看细节时用 `view_image` 取回原图
 - **联网工具**：`web_search`（搜索）+ `web_fetch`（抓取网页正文）
 - **单 agent 工具调用**：`send_message`、`finish`、`view_image`、`web_search`、`web_fetch`
-- **近期记忆**：SQLite 持久化，按用户隔离，每人保留 20 轮（40 条）窗口
+- **近期记忆**：PostgreSQL 持久化（`archive` 库），按会话隔离，**原文全量保留**（提示词只取最近 20 轮 / 40 条）
 - **长期记忆（可选，MVP-0）**：PostgreSQL + pgvector 事实库（`facts` 等四表），回复前向量检索注入提示词；自动写入 / 抽取尚未接入主流程（下一步见 [docs/roadmap.md](docs/roadmap.md)）
 - **可视化 Web UI**：浏览器查看对话历史（表格 + 用户筛选 + SSE 实时刷新）
 - **YAML 配置**：配置集中管理，缺失/读取失败自动回退默认值
@@ -22,10 +22,11 @@
 ┌─────────────────────── 核心（公开，平台无关）───────────────────────┐
 │  core.py        从 IncomingMessage 推理出 OutgoingMessage            │
 │  chat.py        拼提示词 + 调 LLM + 描述图 + 联网搜索/抓取          │
-│  memory.py      近期记忆（SQLite）                                   │
+│  memory.py      近期记忆（PostgreSQL · archive）                     │
 │  media.py       图片内容缓存（media.db）                             │
 │  longmem.py     长期记忆（PostgreSQL + pgvector，可选）              │
 │  embed.py       Embedding（SiliconFlow BGE-M3）                     │
+│  clock.py       统一时刻（绝对时间 ↔ 本地时间）                      │
 │  tools.py       工具定义（send_message/finish/view_image/web_*）    │
 │  message_types.py  端口协议（IncomingMessage / OutgoingMessage）      │
 │  config.py      通用配置                                             │
@@ -56,7 +57,8 @@
 
 - Python 3.12+
 - 一个 LLM API Key（默认 DeepSeek，`chat.py` 用 OpenAI 兼容格式，改配置即可换）
-- （可选）长期记忆：本地 PostgreSQL + pgvector（Docker）+ SiliconFlow API Key；未配置时自动关闭
+- 本地 PostgreSQL + pgvector（Docker）：近期记忆（`archive` 库）必需；长期记忆（`longmem` 库）可选
+- （可选）长期记忆的 embedding：SiliconFlow API Key
 
 ### 安装依赖
 
@@ -67,7 +69,7 @@ pip install -r requirements.txt
 ### 配置
 
 1. 复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`（启用长期记忆还需 `SILICONFLOW_API_KEY`）；
-2. 复制 `config.example.yaml` 为 `config.yaml`，按需修改（`model` / `temperature` / `persona_path` / 长记忆 `postgres_dsn` 等）；
+2. 复制 `config.example.yaml` 为 `config.yaml`，按需修改（`model` / `temperature` / `persona_path` / 近期记忆 `archive_dsn` / 长记忆 `postgres_dsn` 等）；
 3. 在 `persona.md` 里写人设。
 
 ### 用法一：直接调用核心（无需适配层）
@@ -108,10 +110,11 @@ Convo/
 ├── main.py            # 通用驱动：run(adapter)（不含具体平台）
 ├── core.py            # Agent 主体：IncomingMessage → OutgoingMessage
 ├── chat.py            # LLM 层：提示词 + 调用 + 描述图 + 联网
-├── memory.py          # 近期记忆（SQLite）
+├── memory.py          # 近期记忆（PostgreSQL · archive）
 ├── media.py           # 图片内容缓存（SQLite）
 ├── longmem.py         # 长期记忆（PostgreSQL + pgvector，可选）
 ├── embed.py           # Embedding 接口 + SiliconFlow BGE-M3 实现
+├── clock.py           # 统一时刻：绝对时间 ↔ 本地时间
 ├── tools.py           # 工具调用层
 ├── message_types.py   # 端口协议（输入/输出类型）
 ├── config.py          # 通用配置
@@ -130,7 +133,13 @@ Convo/
 
 ## 更新日志
 
-> 本仓库对外版本号为 `v1.0.x`；本地《长记忆任务书》等计划文档中的 `v2.1 / v2.2 / v3.0` 是内部文档版本，二者独立。完整明细见 [CHANGELOG.md](CHANGELOG.md)。
+> 本仓库对外版本号为 `v1.x`；本地《长记忆任务书》等计划文档中的 `v2.1 / v2.2 / v3.0` 是内部文档版本，二者独立。完整明细见 [CHANGELOG.md](CHANGELOG.md)。
+
+### v1.1.0 - 2026-12-23 00:50:08 — 短期记忆迁 PostgreSQL
+
+- `memory.py` 从 SQLite 迁到 PostgreSQL（`archive` 库），按 `session_id` 分会话、**原文全量保留**
+- 新增 `clock.py`（统一时刻）、`core.py` 工具调用兜底解析
+- `webui.py` 改读 PostgreSQL；`media.py` 时间改 UTC；配置新增 `archive_dsn`
 
 ### v1.0.3 - 2026-12-22 18:46:21 — 长记忆建库（版本暂存）
 

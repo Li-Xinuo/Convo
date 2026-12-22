@@ -1,28 +1,30 @@
 # Roadmap
 
-> 更新：2026-12-22
+> 更新：2026-12-23
 > 说明：本表只记录**当前真实状态**。「已完成」= 代码里已经有的；「下一步」= 还没开始做。
 > 当前任务书：`长记忆任务书 v3.0`（本地文档，不随仓库分发）
 
 ## 已完成（Done）
 
 ### 架构
-- [x] 端口-适配器分离：核心（`core`/`chat`/`memory`/`media`/`tools`/`message_types`/`config`/`webui`）与适配层（应用连接）解耦
+- [x] 端口-适配器分离：核心（`core`/`chat`/`memory`/`media`/`tools`/`message_types`/`config`/`clock`/`webui`）与适配层（应用连接）解耦
 - [x] 单 agent 工具调用循环（`max_tool_rounds`、剩余轮次提醒、纯文本兜底）
 - [x] YAML 配置（缺失/读取失败回退默认值）、白名单、`persona.md` 人设注入
+- [x] **统一时刻 `clock.py`**：启动时自推导本地时区（不硬编码、不定位）；数据库存绝对时间、展示/进提示词转本地
 
 ### 输入 / 工具
-- [x] 多人会话：按 `user_id` 隔离会话与历史
+- [x] 多人会话：按 `session_id`（会话容器 / 授权主体）隔离会话与历史
 - [x] 多模态输入：文字 / 图片（视觉）/ 文本文件（md、txt、csv 等内联）
 - [x] 工具：`send_message`（字符串或数组分条）、`finish`
 - [x] 联网工具：`web_search` / `web_fetch`
 - [x] 图片内容缓存（`media.db`，md5 内容寻址）：命中缓存复用描述；`view_image` 可取回原图
+- [x] 工具调用兜底：模型漏 `tool_calls`（`<invoke>` XML / 裸 JSON 数组）时自动识别并执行
 
 ### 记忆 / 界面
-- [x] 近期记忆：SQLite `history.db`，每人最近 40 条（20 轮）窗口
-- [x] **长记忆 MVP-0**（v2.2）：PostgreSQL + pgvector；`longmem.py`（`facts` / `current_fact` / `supersedes` / `memory_ops`；`commit_fact` / `update_fact` / `forget` / `list_facts` / `recall` / `search`）+ `embed.py`（SiliconFlow BGE-M3，1024 维）
-- [x] 长记忆检索注入：`core.run_agent` 每次回复前 `longmem.search(user_id, …, top_k=5)` → `chat.build_messages(long_memory=…)`；未配置 / 初始化失败自动禁用
-- [x] 可视化 Web UI：表格 + 用户筛选 + SSE 实时刷新
+- [x] **近期记忆（v3.0-0 已完成）**：PostgreSQL `archive` 库，按 `session_id` 分会话，**原文全量保留**（提示词只取最近 40 条 / 20 轮）；`messages` 表 8 列
+- [x] **长记忆 MVP-0**（v2.2）：PostgreSQL + pgvector；`longmem.py`（`facts` / `current_fact` / `supersedes` / `memory_ops`）+ `embed.py`（SiliconFlow BGE-M3，1024 维）
+- [x] 长记忆检索注入：`core.run_agent` 每次回复前 `longmem.search` → `chat.build_messages(long_memory=…)`；未配置 / 初始化失败自动禁用
+- [x] 可视化 Web UI：表格 + 会话筛选 + SSE 实时刷新
 
 ### 工程
 - [x] `README.md`、`docs/architecture.md`、`config.example.yaml`、`LICENSE`（MIT）、`.gitignore`、`requirements.txt`
@@ -30,7 +32,6 @@
 
 ## 下一步（Next）— v3.0 分层记忆（见《长记忆任务书 v3.0》）
 
-- [ ] **v3.0-0 前置**：原文全量保留 —— `memory.trim_history()` 不再删除；`load_history` 仍只取最近 40 条
 - [ ] **v3.0-1 L1 事件目录**：每满 40 条消息 → 事件整理 agent → `events`（自包含事件句、指代已解、`source_message_ids` 回链原文）
 - [ ] **v3.0-2 长记忆内部独立 agent → 图记忆**：`persons`（节点）+ `relations`（有向带属性边：类型 / 强度 / 状态 / 证据）
 - [ ] **v3.0-3 检索注入 + 验收**：`events` 检索注入【过往事件】，与 facts 共存

@@ -8,7 +8,7 @@
 
 ```
 核心（平台无关，可独立运行/上传）
-  core.py / chat.py / memory.py / media.py / longmem.py / embed.py / tools.py / message_types.py / config.py / webui.py
+  core.py / chat.py / memory.py / media.py / longmem.py / embed.py / clock.py / tools.py / message_types.py / config.py / webui.py
         ▲  IncomingMessage（输入）
         │
         ▼  OutgoingMessage（输出）
@@ -24,14 +24,15 @@
 | --- | --- | --- |
 | 核心 | `core.py` | Agent 主体：`run_agent(in_msg, persona, api_key) -> OutgoingMessage`，驱动工具调用循环 |
 | 核心 | `chat.py` | LLM 层：读人设、拼提示词、调 DeepSeek、描述图、联网搜索/抓取 |
-| 核心 | `memory.py` | 近期记忆（SQLite）：按 `user_id` 隔离的历史读写 |
+| 核心 | `memory.py` | 近期记忆（PostgreSQL `archive` 库）：按 `session_id` 分会话、原文全量保留 |
 | 核心 | `media.py` | 图片内容缓存（SQLite）：md5 → 描述/原图/使用计数 |
 | 核心 | `longmem.py` | 长期记忆（PostgreSQL + pgvector）：`facts`/`current_fact`/`supersedes`/`memory_ops`；`commit_fact`/`update_fact`/`forget`/`list_facts`/`recall`/`search`，`scope_id` 隔离 + 审计 |
 | 核心 | `embed.py` | Embedder 接口（`embed` / `embed_batch`）；首版实现 = SiliconFlow BGE-M3 |
+| 核心 | `clock.py` | 统一时刻：启动时自推导本地时区；数据库存绝对时间、展示/进提示词转本地 |
 | 核心 | `tools.py` | 工具调用层：`send_message`（返回文本）/ `finish` / `view_image` / `web_search` / `web_fetch` |
 | 核心 | `message_types.py` | 端口协议：`IncomingMessage` / `OutgoingMessage` / `Image` / `File` |
 | 核心 | `config.py` | 通用配置（不含任何平台配置） |
-| 核心 | `webui.py` | 对话历史查看器（读 `history.db`，平台无关） |
+| 核心 | `webui.py` | 对话历史查看器（读 `archive` 库，平台无关） |
 | 适配层 | `adapter` | 把平台消息归一化为 `IncomingMessage`，把 `texts` 发出去 |
 
 ## 二、端口协议（输入/输出类型）
@@ -86,7 +87,7 @@ run 入口（私有） ──► main.run(adapter) ──► core / chat / memor
         ├─ 图片：md5 查 media.db
         │     ├─ 命中缓存 → 用描述（不重送原图）
         │     └─ 未命中 → 原图送主模型 + 额外 vision 调用生成描述并入库
-        ├─ memory.load_history(user_id)      读近期历史
+        ├─ memory.load_history(session_id)   读近期历史（最近 40 条）
         ├─ longmem.search(user_id, text)     （可选）检索当前有效事实 → 注入【长期记忆】
         ├─ chat.build_messages(...)          拼提示词（人设 + 工具说明 + 历史 + 新消息 + 长期记忆）
         ├─ 工具循环：
@@ -94,21 +95,24 @@ run 入口（私有） ──► main.run(adapter) ──► core / chat / memor
         │      ├─ tool_calls → tools.execute_tool → 结果喂回 → 再问
         │      │    （view_image 会把取回的原图作为图片消息附上）
         │      └─ 纯文本 → 结束
-        └─ memory.save_message / trim        存历史（20 轮窗口）
+        └─ memory.save_message               存历史（原文全量保留，不再裁剪）
   → 返回 OutgoingMessage(texts=[...])
 适配层把 texts 逐条发出去（分条、延迟、超长切分由适配层按平台约束处理）
 ```
 
 ## 五、数据模型
 
-近期历史为单表 `messages`（SQLite，`history.db`）：
+近期历史为单表 `messages`（PostgreSQL，`archive` 库，原文全量保留）：
 
 ```
-id         INTEGER PRIMARY KEY AUTOINCREMENT
-user_id    TEXT    NOT NULL   -- 用户 ID
-role       TEXT    NOT NULL   -- 'user' / 'assistant'
-content    TEXT    NOT NULL
-created_at TEXT    NOT NULL
+id          BIGINT IDENTITY PRIMARY KEY
+session_id  TEXT    NOT NULL   -- 会话容器 / scope（授权主体）
+session_seq INT     NOT NULL   -- 该会话内第几条（每 40 条切一块做 summary）
+speaker_id  TEXT    NOT NULL   -- 谁说的（用户=session_id；机器人='assistant'）
+listener_id TEXT               -- 对谁说（私聊=NULL）
+content     TEXT    NOT NULL
+created_at  timestamptz NOT NULL DEFAULT now()  -- 绝对时间
+batch_id    TEXT               -- 40 条一批的批号
 ```
 
 图片缓存是独立的 `media.db`（两张表）：
@@ -142,7 +146,7 @@ media_usage
 5. **联网能力走 LLM 的搜索/抓取接口**：`chat.web_search` / `chat.web_fetch`，工具描述提示「先搜，再读最相关网页正文」。
 6. **单 agent 循环**：短回复 + 人格一致性场景下，单 agent 在时延与质量上均更优。
 7. **配置集中在 YAML、密钥在 .env**：`config.yaml` 本地、`config.example.yaml` 提交、`.env` 被忽略。
-8. **长期记忆 MVP-0（可选）**：事实库与近期历史分离；回复前向量 top-k 检索注入；未配置 PG 时自动禁用。当前只接「建库 + 检索注入」，自动写入 / 抽取尚未接入——下一步见 `docs/roadmap.md`（v3.0：短期记忆迁 PostgreSQL、L1 事件目录、L2 图记忆）。
+8. **长期记忆 MVP-0（可选）**：事实库与近期历史分离；回复前向量 top-k 检索注入；未配置 PG 时自动禁用。当前只接「建库 + 检索注入」，自动写入 / 抽取尚未接入——下一步见 `docs/roadmap.md`（v3.0：L1 事件目录、L2 图记忆）。
 
 ## 七、扩展点
 
